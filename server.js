@@ -713,6 +713,7 @@ async function installUpdate() {
     from = await git(['rev-parse', 'HEAD']);
     const dirty = await git(['status', '--porcelain', '--untracked-files=no']);
     if (dirty) throw new Error('files on the Pi were edited by hand — not overwriting them (run git status on the Pi)');
+    await git(['fetch', '--quiet', 'origin', config.update.branch]);
     await git(['merge', '--ff-only', `origin/${config.update.branch}`]);
     moved = (await git(['rev-parse', 'HEAD'])) !== from;
     // Make sure the new code at least parses before restarting into it
