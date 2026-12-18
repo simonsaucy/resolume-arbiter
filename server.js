@@ -53,6 +53,7 @@ const DEFAULTS = {
     controlUniverse: 0,        // Art-Net port-address (Net/Sub/Uni as one number)
     controlChannel: 512,       // 1-512
     passControlUniverse: false,
+    deskIps: '',               // optional: only accept Art-Net from these IPs (comma separated)
   },
   network: {
     parent: 'eth0',                    // physical port carrying the tagged VLANs
@@ -130,6 +131,7 @@ function validateConfig(c) {
   if (!isIp(c.osc.resolumeHost)) return 'Resolume OSC host must be an IP address';
   if (!isIp(c.artnet.resolumeHost)) return 'Resolume Art-Net host must be an IP address';
   if (!isIp(c.artnet.bindAddress)) return 'Art-Net bind address must be an IP address (0.0.0.0 = all)';
+  if (typeof c.artnet.deskIps !== 'string' || c.artnet.deskIps.split(',').map((x) => x.trim()).filter(Boolean).some((x) => !isIp(x))) return 'Desk IPs must be IP addresses separated by commas';
   if (!Number.isInteger(c.artnet.controlUniverse) || c.artnet.controlUniverse < 0 || c.artnet.controlUniverse > 32767) return 'DMX control universe must be 0–32767';
   if (!Number.isInteger(c.artnet.controlChannel) || c.artnet.controlChannel < 1 || c.artnet.controlChannel > 512) return 'DMX control channel must be 1–512';
   const ports = [c.osc.listenPort, c.control.oscPort, c.control.tcpPort, c.web.port];
@@ -172,7 +174,7 @@ let lastCounts = { osc: 0, artnet: 0 };
 const lastDmx = new Map();   // universe -> Buffer (latest from desk)
 const lastSeen = new Map();  // universe -> ms timestamp
 const gated = new Map();     // universe -> Buffer snapshot (held until desk changes)
-let lastControlRange = null;
+let lastControlRange = null, pendingRange = null, settleTimer = null;
 const dmxControl = { value: null, request: null, last: 0 };
 let log = [];
 
@@ -204,6 +206,8 @@ function monitorArtnet(universe, rinfo, data, status) {
     anMon.set(universe, u);
   }
   u.src = rinfo.address; u.count++; u.last = Date.now(); u.status = status; u.data = data;
+  (u.sources ||= new Map()).set(rinfo.address, u.last);
+  if (u.sources.size > 8) u.sources.delete(u.sources.keys().next().value);
 }
 
 function addLog(msg) {
@@ -311,7 +315,7 @@ function encodeOsc(address, args) {
 
 // ---------- sockets ----------
 let oscIn, oscOut, controlIn, artnet, artnetOut, server;
-let dmxNet = null;
+let dmxNet = null, oscNet = null, deskAllow = new Set();
 let ownIps = new Set();
 function refreshOwnIps() {
   ownIps = new Set(['127.0.0.1']);
@@ -351,14 +355,19 @@ function dmxRange(value) {
 
 function handleArtnet(buf, rinfo) {
   if (buf.length < 10 || buf.toString('latin1', 0, 8) !== 'Art-Net\0') return;
-  if (rinfo.address === config.artnet.resolumeHost) return; // never loop Resolume's own output back
-  if (ownIps.has(rinfo.address)) return;                   // never re-forward our own packets (loop guard)
-  if (dmxNet && ((ipToInt(rinfo.address) & dmxNet.mask) >>> 0) !== dmxNet.net) return; // not from the DMX network
+  const src = rinfo.address;
+  // Never take Art-Net from Resolume itself (its pixel-map output would loop back into its input)
+  if (src === config.artnet.resolumeHost || src === config.osc.resolumeHost) return;
+  if (ownIps.has(src)) return;                                // never re-forward our own packets (loop guard)
   const opcode = buf.readUInt16LE(8);
+  if (!inNet(src, dmxNet) || (deskAllow.size && !deskAllow.has(src))) {
+    if (opcode === 0x5000) { strays.artnet.t = Date.now(); strays.artnet.src = src; }
+    return;
+  }
   if (opcode !== 0x5000 && opcode !== 0x5200) return;        // ArtDmx and ArtSync only
 
   if (opcode === 0x5200) {
-    if (allowsLighting()) (artnetOut || artnet).send(buf, 6454, config.artnet.resolumeHost);
+    if (allowsLighting()) (artnetOut || artnet).send(buf, 6454, config.artnet.resolumeHost, onSendResult('artnet'));
     return;
   }
 
@@ -376,9 +385,14 @@ function handleArtnet(buf, rinfo) {
     if (ch >= 1 && ch <= len) {
       const range = dmxRange(data[ch - 1]);
       dmxControl.value = data[ch - 1]; dmxControl.request = range; dmxControl.last = Date.now();
-      if (range !== lastControlRange) {
-        lastControlRange = range;
-        if (range) setOwner(range, 'dmx');
+      if (range !== pendingRange) {
+        pendingRange = range;
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => {
+          if (pendingRange === lastControlRange) return;
+          lastControlRange = pendingRange;
+          if (pendingRange) setOwner(pendingRange, 'dmx');
+        }, 250);
       }
     }
     if (!config.artnet.passControlUniverse) return monitorArtnet(universe, rinfo, mdata, 'control');
@@ -396,7 +410,7 @@ function handleArtnet(buf, rinfo) {
     stateChanged();
   }
 
-  (artnetOut || artnet).send(buf, 6454, config.artnet.resolumeHost);
+  (artnetOut || artnet).send(buf, 6454, config.artnet.resolumeHost, onSendResult('artnet'));
   stats.artnet.fwd++;
   monitorArtnet(universe, rinfo, mdata, 'fwd');
 }
@@ -440,13 +454,37 @@ function bindFor(role, fallback = '0.0.0.0') {
   return fallback;
 }
 
-function dmxSubnet() {
-  const v = (config.network.vlans || []).find((x) => (x.roles || []).includes('dmx'));
-  if (!v) return null;
-  const [ip, bits] = String(v.address).split('/');
-  const mask = bits === '0' ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0;
-  return { net: (ipToInt(ip) & mask) >>> 0, mask };
+function subnetOf(ip, bits) {
+  const mask = Number(bits) === 0 ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0;
+  return { net: (ipToInt(ip) & mask) >>> 0, mask, label: `${ip}/${bits}` };
 }
+const inNet = (ip, n) => !n || ((ipToInt(ip) & n.mask) >>> 0) === n.net;
+
+// The network a role (dmx / osc) lives on, or null = accept from anywhere (no VLANs set up)
+function roleSubnet(role) {
+  const n = config.network;
+  if (!(n.vlans || []).length) return null;
+  const v = n.vlans.find((x) => (x.roles || []).includes(role));
+  if (v) { const [ip, bits] = String(v.address).split('/'); return subnetOf(ip, bits); }
+  const p = ipv4Interfaces().find((i) => i.name === n.parent);
+  if (p) { const [ip, bits] = p.cidr.split('/'); return subnetOf(ip, bits); }
+  return null;
+}
+function dmxSubnet() { return roleSubnet('dmx'); }
+
+// ---------- production health tracking ----------
+const strays = { osc: { t: 0, src: '' }, artnet: { t: 0, src: '' } };    // traffic arriving on the wrong network
+const sendErr = { osc: { t: 0, msg: '', logged: 0 }, artnet: { t: 0, msg: '', logged: 0 } };
+function onSendResult(kind) {
+  return (err) => {
+    if (!err) return;
+    const e = sendErr[kind];
+    e.t = Date.now(); e.msg = err.code || err.message;
+    if (e.t - e.logged > 30000) { e.logged = e.t; addLog(`Can't send ${kind === 'osc' ? 'OSC' : 'Art-Net'} to Resolume: ${e.msg}`); }
+  };
+}
+let noticeUntil = 0, notice = '';
+function setNotice(msg, hours = 24) { notice = msg; noticeUntil = Date.now() + hours * 3600000; }
 
 function bindings() {
   return {
@@ -483,7 +521,10 @@ function openSockets() {
   refreshOwnIps();
   const b = bindings();
   oscOut = bindUdp('OSC out', 0, '0.0.0.0');
-  oscIn = bindUdp('OSC (Pro7)', config.osc.listenPort, b.osc, (buf, rinfo) => {
+  oscNet = roleSubnet('osc');
+  deskAllow = new Set(String(config.artnet.deskIps || '').split(',').map((x) => x.trim()).filter(Boolean));
+  oscIn = bindUdp('OSC (Pro7)', config.osc.listenPort, oscNet ? '0.0.0.0' : b.osc, (buf, rinfo) => {
+    if (!inNet(rinfo.address, oscNet) && !ownIps.has(rinfo.address)) { strays.osc.t = Date.now(); strays.osc.src = rinfo.address; return; }
     // /arbiter/... from ProPresenter = a control command (works whoever owns control, unless locked); never sent to Resolume
     if (buf.length > 9 && buf.toString('latin1', 0, 9) === '/arbiter/') {
       monitorOsc(buf, rinfo, 'pro7', 'control');
@@ -493,7 +534,7 @@ function openSockets() {
     stats.osc.in++;
     stats.osc.last = Date.now();
     if (allowsPro7()) {
-      oscOut.send(buf, config.osc.resolumePort, config.osc.resolumeHost);
+      oscOut.send(buf, config.osc.resolumePort, config.osc.resolumeHost, onSendResult('osc'));
       stats.osc.fwd++;
       monitorOsc(buf, rinfo, 'pro7', 'fwd');
     } else { stats.osc.blocked++; monitorOsc(buf, rinfo, 'pro7', 'blocked'); }
@@ -745,6 +786,21 @@ function scheduleUpdateChecks() {
   if (mins > 0) updateTimer = setInterval(checkUpdate, mins * 60000);
 }
 
+function currentProblems() {
+  const now = Date.now();
+  const out = [...socketProblems.entries()].map(([name, msg]) => ({ name, msg }));
+  if (now - sendErr.osc.t < 5000) out.push({ name: 'Resolume OSC', msg: `Can't reach ${config.osc.resolumeHost} (${sendErr.osc.msg}). Is the Resolume machine on and on this network?` });
+  if (now - sendErr.artnet.t < 5000) out.push({ name: 'Resolume Art-Net', msg: `Can't reach ${config.artnet.resolumeHost} (${sendErr.artnet.msg}). Check the Resolume Art-Net IP.` });
+  if (now - strays.osc.t < 10000) out.push({ name: 'ProPresenter OSC', msg: `OSC from ${strays.osc.src} is being ignored — it isn't on the network set for OSC (${oscNet ? oscNet.label : '?'}). Check Network → Where does each signal live.` });
+  if (now - strays.artnet.t < 10000) out.push({ name: 'Art-Net', msg: `Art-Net from ${strays.artnet.src} is being ignored — ${deskAllow.size && inNet(strays.artnet.src, dmxNet) ? "it isn't in the desk IP list in Settings" : `it isn't on the DMX network (${dmxNet ? dmxNet.label : '?'})`}.` });
+  for (const [u, m] of anMon) {
+    const srcs = [...(m.sources || new Map()).entries()].filter(([, t]) => now - t < 3000).map(([ip]) => ip);
+    if (srcs.length > 1) out.push({ name: `Universe ${u}`, msg: `Arriving from ${srcs.length} places at once (${srcs.join(', ')}). Resolume will merge them — is a backup desk or another node sending too?` });
+  }
+  if (notice && now < noticeUntil) out.push({ name: 'Update', msg: notice });
+  return out;
+}
+
 function publicState() {
   return {
     update: { ...update },
@@ -753,7 +809,7 @@ function publicState() {
     locked: config.state.locked,
     waitForChange: config.state.waitForChange,
     heldUniverses: [...gated.keys()],
-    problems: [...socketProblems.entries()].map(([name, msg]) => ({ name, msg })),
+    problems: currentProblems(),
     dmxControl: { ...dmxControl, enabled: !!config.artnet.controlEnabled },
     stats,
     log,
@@ -890,7 +946,8 @@ function startWeb() {
       const now = Date.now();
       const universes = [...anMon.entries()].sort((a, b) => a[0] - b[0]).map(([u, m]) => ({
         universe: u, net: u >> 8, subnet: (u >> 4) & 15, uni: u & 15,
-        src: m.src, pps: m.pps, status: m.status, age: now - m.last,
+        src: [...(m.sources || new Map()).entries()].filter(([, t]) => now - t < 3000).map(([ip]) => ip).join(' + ') || m.src,
+        pps: m.pps, status: m.status, age: now - m.last,
       }));
       const sel = uni !== null && anMon.has(Number(uni)) ? [...anMon.get(Number(uni)).data] : null;
       return json(res, 200, { oscSeq, osc: oscMon.filter((m) => m.seq > since), universes, data: sel });
@@ -962,7 +1019,7 @@ openSockets();
 startTcp();
 startWeb();
 scheduleUpdateChecks();
-if (rolledBackNote) { addLog(rolledBackNote); update.error = rolledBackNote; }
+if (rolledBackNote) { addLog(rolledBackNote); setNotice(rolledBackNote); }
 if (loadNote) { addLog(loadNote); saveConfig(); } // write the repaired settings back so the damaged file is gone
 addLog(`Started — owner ${config.state.owner}${config.state.locked ? ' (locked)' : ''}`);
 

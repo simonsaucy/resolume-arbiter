@@ -138,9 +138,8 @@
   </section>
 
   <section class="card" id="probCard" style="display:none;margin-bottom:16px;border-color:var(--none)">
-    <h2 style="color:var(--none)">Something can't listen</h2>
-    <div id="probList" style="font-size:14px"></div>
-    <div class="hint">Change the port in Settings, or stop the other program using it.</div>
+    <h2 style="color:var(--none)">Needs attention</h2>
+    <div id="probList" style="font-size:14px;display:grid;gap:6px"></div>
   </section>
 
   <!-- ================= CONTROL ================= -->
@@ -336,6 +335,10 @@
           </div>
           <div class="hint">Channel value: <b>0–49</b> no change · <b>50–99</b> ProPresenter · <b>100–149</b> Lighting · <b>150–199</b> Both · <b>200–255</b> Nobody. Park it at 0.</div>
           <label class="check"><input type="checkbox" name="artnet.passControlUniverse"> Also send that universe on to Resolume</label>
+          <div class="fields" style="margin-top:12px">
+            <label class="f">Only accept Art-Net from these desk IPs (optional)<input name="artnet.deskIps" placeholder="leave empty to accept any desk"></label>
+          </div>
+          <div class="hint">Separate several IPs with commas, e.g. a main and a backup desk. Art-Net from Resolume itself is always ignored, so its pixel-map output can't loop back in.</div>
           <details style="margin-top:12px"><summary>Advanced</summary>
             <div class="fields" style="margin-top:10px"><label class="f">Listen address when no DMX VLAN is set<input name="artnet.bindAddress"></label></div>
           </details>
@@ -683,7 +686,7 @@ $('vlAdd').onclick = () => { netDraft.vlans.push({ id: null, name: '', address: 
 $('netApply').onclick = async () => {
   $('netErr').textContent = '';
   if (netDraft.vlans.some((v) => !v.id)) { $('netErr').textContent = 'Every VLAN needs an ID (1–4094).'; return; }
-  if (!confirm('Apply these network settings? You get 90 seconds to keep or undo them.')) return;
+  if (!confirm("Apply these network settings? Art-Net and OSC can drop for a few seconds, so don't do this during a service. You get 90 seconds to keep or undo the change.")) return;
   $('netApply').textContent = 'Applying…';
   const r = await post('/api/network', netDraft).catch(() => ({ ok: false, error: 'lost connection to the Pi' }));
   $('netApply').textContent = 'Apply network settings';
