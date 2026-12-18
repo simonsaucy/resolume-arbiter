@@ -29,7 +29,8 @@ const DEFAULTS = {
   artnet: {
     bindAddress: '0.0.0.0',    // or the Pi's Art-Net VLAN IP
     resolumeHost: '2.0.0.20',  // Resolume's Art-Net input IP
-    controlUniverse: -1,       // -1 = DMX control disabled. Port-address (Net/Sub/Uni as one number)
+    controlEnabled: false,     // let the desk switch control with a DMX channel
+    controlUniverse: 0,        // Art-Net port-address (Net/Sub/Uni as one number)
     controlChannel: 512,       // 1-512
     passControlUniverse: false,
   },
@@ -62,15 +63,37 @@ function deepMerge(base, over) {
   return out;
 }
 
-function loadConfig() {
-  try { return deepMerge(DEFAULTS, JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'))); }
-  catch { return deepMerge(DEFAULTS, {}); }
+let loadNote = '';
+function readJson(file) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+
+function loadRaw() {
+  // config.json, or the last good copy if config.json is damaged (e.g. power cut mid-write)
+  try { return readJson(CONFIG_PATH); } catch (e) {
+    if (fs.existsSync(CONFIG_PATH)) {
+      try { fs.copyFileSync(CONFIG_PATH, CONFIG_PATH + '.bad'); } catch {}
+      try { const b = readJson(CONFIG_PATH + '.bak'); loadNote = 'config.json was damaged — restored settings from the backup copy'; return b; } catch {}
+      loadNote = 'config.json was damaged and there was no backup — using defaults (old file kept as config.json.bad)';
+    }
+    return {};
+  }
+}
+
+function loadConfig() { return deepMerge(DEFAULTS, loadRaw()); }
+
+function writeFileDurable(file, text) {
+  const tmp = file + '.tmp';
+  const fd = fs.openSync(tmp, 'w');
+  try { fs.writeSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, file);
+  try { const dfd = fs.openSync(path.dirname(file), 'r'); fs.fsyncSync(dfd); fs.closeSync(dfd); } catch {}
 }
 
 function saveConfig() {
-  const tmp = CONFIG_PATH + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(config, null, 2));
-  fs.renameSync(tmp, CONFIG_PATH);
+  // Write-then-rename is atomic, so config.json is always either the old or the new version.
+  // The .bak copy is a second safety net in case the SD/NVMe filesystem itself gets damaged.
+  const text = JSON.stringify(config, null, 2);
+  try { writeFileDurable(CONFIG_PATH, text); writeFileDurable(CONFIG_PATH + '.bak', text); }
+  catch (e) { addLog(`Could not save settings: ${e.message}`); }
 }
 
 const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
@@ -87,7 +110,7 @@ function validateConfig(c) {
   if (!isIp(c.osc.resolumeHost)) return 'Resolume OSC host must be an IP address';
   if (!isIp(c.artnet.resolumeHost)) return 'Resolume Art-Net host must be an IP address';
   if (!isIp(c.artnet.bindAddress)) return 'Art-Net bind address must be an IP address (0.0.0.0 = all)';
-  if (!Number.isInteger(c.artnet.controlUniverse) || c.artnet.controlUniverse < -1 || c.artnet.controlUniverse > 32767) return 'DMX control universe must be -1 to 32767';
+  if (!Number.isInteger(c.artnet.controlUniverse) || c.artnet.controlUniverse < 0 || c.artnet.controlUniverse > 32767) return 'DMX control universe must be 0–32767';
   if (!Number.isInteger(c.artnet.controlChannel) || c.artnet.controlChannel < 1 || c.artnet.controlChannel > 512) return 'DMX control channel must be 1–512';
   const ports = [c.osc.listenPort, c.control.oscPort, c.control.tcpPort, c.web.port];
   if (new Set(ports.slice(0, 2)).size < 2) return 'Pro7 OSC port and OSC control port must be different';
@@ -100,11 +123,22 @@ function validateConfig(c) {
 
 let config = loadConfig();
 if (!OWNERS.includes(config.state.owner)) config.state.owner = 'BOTH';
+if (config.artnet.controlUniverse === -1) { config.artnet.controlEnabled = false; config.artnet.controlUniverse = 0; } // old "off" value
 {
   const bad = validateConfig(config);
-  if (bad) { // never crash-loop on a bad config file: fall back to defaults but keep state + network
-    console.log(`config.json invalid (${bad}) — using defaults`);
-    config = deepMerge(DEFAULTS, { state: config.state, network: config.network });
+  if (bad) { // never crash-loop on a bad config file: keep every valid setting, reset only the bad ones
+    const good = deepMerge(DEFAULTS, { state: config.state, network: config.network });
+    const reset = [];
+    for (const g of Object.keys(DEFAULTS)) {
+      if (g === 'state' || g === 'network') continue;
+      for (const k of Object.keys(DEFAULTS[g])) {
+        const trial = deepMerge(good, { [g]: { [k]: config[g][k] } });
+        if (validateConfig(trial)) reset.push(`${g}.${k}`); else good[g][k] = config[g][k];
+      }
+    }
+    try { fs.copyFileSync(CONFIG_PATH, CONFIG_PATH + '.bad'); } catch {}
+    loadNote = `config.json had invalid values (${bad}) — reset only ${reset.join(', ')}; everything else kept`;
+    config = good;
   }
 }
 
@@ -316,7 +350,7 @@ function handleArtnet(buf, rinfo) {
 
   const mdata = Buffer.from(data);
   // DMX control channel
-  if (universe === config.artnet.controlUniverse) {
+  if (config.artnet.controlEnabled && universe === config.artnet.controlUniverse) {
     const ch = config.artnet.controlChannel;
     if (ch >= 1 && ch <= len) {
       const range = dmxRange(data[ch - 1]);
@@ -658,6 +692,7 @@ let updateTimer;
 function scheduleUpdateChecks() {
   clearInterval(updateTimer);
   if (!update.enabled) return;
+  git(['rev-parse', '--short', 'HEAD']).then((v) => { update.current = v; }).catch(() => {});
   setTimeout(checkUpdate, 5000);
   const mins = Number(config.update.checkMinutes);
   if (mins > 0) updateTimer = setInterval(checkUpdate, mins * 60000);
@@ -671,7 +706,7 @@ function publicState() {
     locked: config.state.locked,
     waitForChange: config.state.waitForChange,
     heldUniverses: [...gated.keys()],
-    dmxControl: { ...dmxControl, enabled: config.artnet.controlUniverse >= 0 },
+    dmxControl: { ...dmxControl, enabled: !!config.artnet.controlEnabled },
     stats,
     log,
   };
@@ -853,10 +888,19 @@ function startWeb() {
   server.listen(config.web.port, () => addLog(`Web UI on http://0.0.0.0:${config.web.port}`));
 }
 
+{
+  const badNet = validateNetwork(config.network);
+  if (badNet) {
+    try { fs.copyFileSync(CONFIG_PATH, CONFIG_PATH + '.bad'); } catch {}
+    loadNote = `Saved network settings were invalid (${badNet}) — using the plain network`;
+    config.network = deepMerge(DEFAULTS, {}).network;
+  }
+}
 openSockets();
 startTcp();
 startWeb();
 scheduleUpdateChecks();
+if (loadNote) { addLog(loadNote); saveConfig(); } // write the repaired settings back so the damaged file is gone
 addLog(`Started — owner ${config.state.owner}${config.state.locked ? ' (locked)' : ''}`);
 
 process.on('uncaughtException', (e) => addLog(`Unexpected error (kept running): ${e.stack || e.message}`));

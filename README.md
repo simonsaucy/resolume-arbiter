@@ -67,5 +67,7 @@ Settings → Deploy keys) and clone with the `git@github.com:` URL.
 ## Stability notes
 - Art-Net from the Pi's own IPs is ignored (prevents forwarding loops).
 - With a DMX VLAN set, Art-Net is accepted only from that subnet, and desk broadcasts are received.
-- A bad config.json never crash-loops the service; invalid settings are rejected by the API.
+- Settings are saved atomically and flushed to disk, with a `config.json.bak` copy. A damaged
+  config.json is restored from the backup automatically; an invalid value resets only that field
+  (the original is kept as `config.json.bad`). Invalid settings are rejected by the API.
 - Sockets re-bind automatically if an interface address changes.
