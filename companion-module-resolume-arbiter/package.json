@@ -1,0 +1,10 @@
+{
+  "name": "resolume-arbiter",
+  "version": "1.0.0",
+  "main": "main.js",
+  "type": "commonjs",
+  "license": "MIT",
+  "dependencies": {
+    "@companion-module/base": "~1.11.0"
+  }
+}

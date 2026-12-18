@@ -1,0 +1,15 @@
+[Unit]
+Description=Resolume Control Arbiter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/node /opt/resolume-arbiter/server.js
+WorkingDirectory=/opt/resolume-arbiter
+Restart=always
+RestartSec=2
+User=root
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target

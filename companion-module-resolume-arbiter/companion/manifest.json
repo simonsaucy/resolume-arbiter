@@ -1,0 +1,21 @@
+{
+  "id": "resolume-arbiter",
+  "name": "Resolume Arbiter",
+  "shortname": "arbiter",
+  "description": "Control and feedback for the Resolume control arbiter (Pro7 OSC vs lighting Art-Net)",
+  "version": "1.0.0",
+  "license": "MIT",
+  "repository": "",
+  "bugs": "",
+  "maintainers": [{ "name": "Simon Saucy" }],
+  "legacyIds": [],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "0.0.0",
+    "entrypoint": "../main.js"
+  },
+  "manufacturer": "Custom",
+  "products": ["Resolume Arbiter"],
+  "keywords": ["resolume", "artnet", "osc", "propresenter"]
+}

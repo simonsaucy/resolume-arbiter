@@ -1,0 +1,55 @@
+# Resolume Arbiter
+
+Gatekeeper between ProPresenter (OSC), the lighting desk (Art-Net) and Resolume.
+Only the source that owns control gets through. No npm dependencies (Node 18+).
+
+## Signal flow
+- Pro7 OSC output  -> Pi :7001  -> Resolume :7000 (when owner = PRO7 or BOTH)
+- Desk Art-Net     -> Pi :6454  -> Resolume :6454 (when owner = LIGHTING or BOTH)
+- The desk must send Art-Net ONLY to the Pi (unicast). If Resolume can also hear the desk
+  directly (broadcast on the same VLAN), it will bypass the arbiter.
+
+## Owners
+PRO7 · LIGHTING · BOTH · NONE
+
+## Ways to control it
+| From | How | Blocked by Lock? |
+|---|---|---|
+| Web UI | http://PI:8080 | no |
+| Q-SYS | TCP :7200, qsys/ResolumeArbiter.lua | no |
+| Companion | TCP :7200, companion-module-resolume-arbiter | no |
+| HTTP | GET /api/owner/pro7, /api/lock/toggle, POST /api/owner {"owner":"BOTH"} | no |
+| OSC | :7100  /arbiter/owner "LIGHTING"  or /arbiter/owner/pro7 | yes |
+| DMX | control universe/channel (set in web UI) | yes |
+
+DMX control channel: 0–49 no change · 50–99 Pro7 · 100–149 Lighting · 150–199 Both · 200–255 Nobody.
+Lock is for stopping Pro7 or the desk from grabbing control themselves; operator surfaces still work.
+
+## TCP protocol (:7200, lines end in CRLF)
+Send: `OWNER PRO7|LIGHTING|BOTH|NONE`, `LOCK 0|1|TOGGLE`, `WAIT 0|1`, `STATE`, `PING`
+Receive (on connect and on every change): `OWNER x`, `LOCKED 0|1`, `WAIT 0|1`, `HELD n`
+
+## Wait for desk change
+When Lighting gets control back, each universe is held until the desk actually changes it,
+so the desk's old look doesn't snap onto the wall at handoff. Turn off in the web UI if not wanted.
+
+## Install on the Pi
+1. Set up the Art-Net VLAN interface (nmcli, see chat).
+2. `sudo git clone https://github.com/<you>/resolume-arbiter.git /opt/resolume-arbiter`
+   then `cd /opt/resolume-arbiter && sudo ./install.sh`.
+3. Open http://PI:8080, set the Resolume IPs, the Art-Net bind address and the DMX control channel.
+4. Point Pro7's OSC output at PI:7001 and the desk's Art-Net at the Pi's Art-Net IP (unicast).
+5. Logs: `journalctl -u resolume-arbiter -f`
+
+## Companion module
+Copy `companion-module-resolume-arbiter` into your Companion developer modules folder
+(Settings → Developer modules path), run `npm install` inside it, restart Companion,
+add "Resolume Arbiter", set IP + port 7200. Presets: Owner buttons, Lock, Current owner.
+
+## Updates
+Push to `main` on GitHub. The Pi checks every 5 minutes (setting `update.checkMinutes` in config.json),
+and the dashboard shows "Update ready" with the commit list. Install update runs `git pull --ff-only`
+and restarts the service (control drops for ~2 seconds). Settings live in `config.json`, which is
+not in git, so updates never overwrite them.
+Private repo: add a read-only deploy key on the Pi (`ssh-keygen`, paste the .pub into the repo's
+Settings → Deploy keys) and clone with the `git@github.com:` URL.
