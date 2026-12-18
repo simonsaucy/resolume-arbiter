@@ -11,6 +11,26 @@ const os = require('os');
 const { execFile } = require('child_process');
 
 const CONFIG_PATH = process.env.ARBITER_CONFIG || path.join(__dirname, 'config.json');
+
+// ---------- update safety net ----------
+// After an update, if the new version fails to start 3 times in a row, go back to the previous version.
+const UPDATE_GUARD = path.join(__dirname, '.update-guard.json');
+const ROLLED_BACK = path.join(__dirname, '.rolled-back');
+let rolledBackNote = '';
+try {
+  const g = JSON.parse(fs.readFileSync(UPDATE_GUARD, 'utf8'));
+  g.attempts = (g.attempts || 0) + 1;
+  if (g.attempts > 3 && g.from) {
+    require('child_process').execFileSync('git', ['reset', '--keep', g.from], { cwd: __dirname, timeout: 30000 });
+    fs.unlinkSync(UPDATE_GUARD);
+    fs.writeFileSync(ROLLED_BACK, 'The last update kept failing to start, so the arbiter went back to the previous version.');
+    console.log('New version kept failing to start — rolled back');
+    process.exit(1); // systemd restarts us on the previous version
+  }
+  fs.writeFileSync(UPDATE_GUARD, JSON.stringify(g));
+  setTimeout(() => { try { fs.unlinkSync(UPDATE_GUARD); } catch {} }, 60000); // ran fine for a minute: keep it
+} catch {}
+try { rolledBackNote = fs.readFileSync(ROLLED_BACK, 'utf8'); fs.unlinkSync(ROLLED_BACK); } catch {}
 const OWNERS = ['PRO7', 'LIGHTING', 'BOTH', 'NONE'];
 
 const DEFAULTS = {
@@ -150,6 +170,7 @@ const stats = {
 };
 let lastCounts = { osc: 0, artnet: 0 };
 const lastDmx = new Map();   // universe -> Buffer (latest from desk)
+const lastSeen = new Map();  // universe -> ms timestamp
 const gated = new Map();     // universe -> Buffer snapshot (held until desk changes)
 let lastControlRange = null;
 const dmxControl = { value: null, request: null, last: 0 };
@@ -186,10 +207,9 @@ function monitorArtnet(universe, rinfo, data, status) {
 }
 
 function addLog(msg) {
-  const line = `${new Date().toLocaleTimeString()}  ${msg}`;
-  log.unshift(line);
-  log = log.slice(0, 50);
-  console.log(line);
+  log.unshift({ t: Date.now(), msg: String(msg) });
+  log = log.slice(0, 100);
+  console.log(`${new Date().toISOString()}  ${msg}`);
 }
 
 const allowsPro7 = () => config.state.owner === 'PRO7' || config.state.owner === 'BOTH';
@@ -211,7 +231,8 @@ function setOwner(owner, source) {
   config.state.owner = owner;
   if (!hadLighting && allowsLighting() && config.state.waitForChange) {
     gated.clear();
-    for (const [u, buf] of lastDmx) gated.set(u, Buffer.from(buf));
+    const now = Date.now();
+    for (const [u, buf] of lastDmx) if (now - (lastSeen.get(u) || 0) < 5000) gated.set(u, Buffer.from(buf));
   }
   if (!allowsLighting()) gated.clear();
 
@@ -364,6 +385,7 @@ function handleArtnet(buf, rinfo) {
   }
 
   lastDmx.set(universe, mdata);
+  lastSeen.set(universe, Date.now());
 
   if (!allowsLighting()) { stats.artnet.blocked++; return monitorArtnet(universe, rinfo, mdata, 'blocked'); }
 
@@ -436,11 +458,17 @@ function bindings() {
   };
 }
 
+const socketProblems = new Map(); // name -> message, shown on the dashboard
+
 function bindUdp(name, port, address, onMsg) {
   const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
   if (onMsg) s.on('message', onMsg);
+  s.on('listening', () => { if (socketProblems.delete(name)) stateChanged(); });
   s.on('error', (e) => {
     addLog(`${name} socket error on ${address}:${port}: ${e.message}`);
+    socketProblems.set(name, e.code === 'EADDRINUSE' ? `Port ${port} is already used by another program`
+      : e.code === 'EADDRNOTAVAIL' ? `Address ${address} isn't on this Pi (yet) — retrying` : e.message);
+    stateChanged();
     if (e.code === 'EADDRNOTAVAIL') { // VLAN IP not up yet (boot, or network just changed) — retry
       clearTimeout(bindRetry);
       bindRetry = setTimeout(() => { addLog('Retrying socket bind'); openSockets(); }, 5000);
@@ -480,7 +508,7 @@ function openSockets() {
   lastBindings = JSON.stringify(b);
   // If Resolume's Art-Net input is on a different local network than the desk, send from that interface
   const outIp = localIpFor(config.artnet.resolumeHost);
-  if (outIp && outIp !== b.dmx && b.dmx !== '0.0.0.0') artnetOut = bindUdp('Art-Net out', 6454, outIp, () => {});
+  if (outIp && outIp !== b.dmx && b.dmx !== '0.0.0.0') artnetOut = bindUdp('Art-Net out', 6454, outIp, handleArtnet);
 }
 
 // 7. If an interface address changes (DHCP, cable pulled, VLAN came up late), re-bind automatically
@@ -544,7 +572,7 @@ async function applyNetworkToHost(n) {
     const props = ['ipv4.method', 'manual', 'ipv4.addresses', v.address, 'ipv4.never-default', 'yes',
                    'ipv6.method', 'disabled', 'connection.autoconnect', 'yes'];
     if (existing.includes(name)) {
-      await nmcli(['connection', 'modify', name, 'vlan.parent', n.parent, 'vlan.id', String(v.id), ...props]);
+      await nmcli(['connection', 'modify', name, 'connection.interface-name', `${n.parent}.${v.id}`, 'vlan.parent', n.parent, 'vlan.id', String(v.id), ...props]);
     } else {
       await nmcli(['connection', 'add', 'type', 'vlan', 'con-name', name, 'ifname', `${n.parent}.${v.id}`,
                    'dev', n.parent, 'id', String(v.id), ...props]);
@@ -648,15 +676,21 @@ function gitError(text) {
   return msg;
 }
 
-async function checkUpdate() {
+let checking = null;
+function checkUpdate() {
+  if (!checking) checking = doCheckUpdate().finally(() => { checking = null; });
+  return checking;
+}
+
+async function doCheckUpdate() {
   if (!update.enabled || update.installing) return;
   const b = config.update.branch;
   try {
     update.current = await git(['rev-parse', '--short', 'HEAD']);
     await git(['fetch', '--quiet', 'origin', b]);
     update.latest = await git(['rev-parse', '--short', `origin/${b}`]);
-    const log = await git(['log', '--format=%h  %s', `HEAD..origin/${b}`]);
-    update.changes = log ? log.split('\n').slice(0, 20) : [];
+    const commits = await git(['log', '--format=%h  %s', `HEAD..origin/${b}`]);
+    update.changes = commits ? commits.split('\n').slice(0, 20) : [];
     const wasAvailable = update.available;
     update.available = update.changes.length > 0;
     if (update.available && !wasAvailable) addLog(`Update ready: ${update.changes.length} change(s)`);
@@ -673,13 +707,25 @@ async function installUpdate() {
   if (update.installing) return { ok: false, error: 'already installing' };
   update.installing = true;
   stateChanged();
+  let from = '', moved = false;
   try {
-    await git(['pull', '--ff-only', 'origin', config.update.branch]);
+    await checking;
+    from = await git(['rev-parse', 'HEAD']);
+    const dirty = await git(['status', '--porcelain', '--untracked-files=no']);
+    if (dirty) throw new Error('files on the Pi were edited by hand — not overwriting them (run git status on the Pi)');
+    await git(['merge', '--ff-only', `origin/${config.update.branch}`]);
+    moved = (await git(['rev-parse', 'HEAD'])) !== from;
+    // Make sure the new code at least parses before restarting into it
+    await new Promise((resolve, reject) => execFile(process.execPath, ['--check', path.join(__dirname, 'server.js')], { timeout: 20000 },
+      (e, o, err) => e ? reject(new Error(`the new version has an error: ${String(err).split('\n').find((l) => /Error/.test(l)) || e.message}`)) : resolve()));
+    fs.writeFileSync(UPDATE_GUARD, JSON.stringify({ from, attempts: 0 }));
     addLog(`Updated to ${await git(['rev-parse', '--short', 'HEAD'])} — restarting`);
     stateChanged();
     setTimeout(() => process.exit(0), 500); // systemd (Restart=always) brings it back on the new code
     return { ok: true };
   } catch (e) {
+    // Only undo what this install did — never touch anything else in the folder
+    if (moved && from) { try { await git(['reset', '--keep', from]); } catch {} }
     update.installing = false;
     update.error = `Install failed: ${e.message}`;
     addLog(update.error);
@@ -706,6 +752,7 @@ function publicState() {
     locked: config.state.locked,
     waitForChange: config.state.waitForChange,
     heldUniverses: [...gated.keys()],
+    problems: [...socketProblems.entries()].map(([name, msg]) => ({ name, msg })),
     dmxControl: { ...dmxControl, enabled: !!config.artnet.controlEnabled },
     stats,
     log,
@@ -754,6 +801,7 @@ function handleTcpLine(sock, line) {
   else if (c === 'PING') { sock.write('PONG\r\n'); return; }
   else r = { ok: false, error: `unknown command ${c}` };
   if (!r.ok) sock.write(`ERR ${r.error}\r\n`);
+  sock.write(tcpStateLines()); // always confirm the real state, so panels can't drift out of sync
 }
 
 function startTcp() {
@@ -779,8 +827,12 @@ function startTcp() {
     sock.on('close', drop);
     sock.on('error', drop);
   });
-  tcpServer.on('error', (e) => addLog(`TCP error: ${e.message}`));
-  tcpServer.listen(config.control.tcpPort, () => addLog(`TCP control on :${config.control.tcpPort}`));
+  tcpServer.on('error', (e) => {
+    addLog(`TCP error: ${e.message}`);
+    socketProblems.set('TCP control', e.code === 'EADDRINUSE' ? `Port ${config.control.tcpPort} is already used by another program` : e.message);
+    stateChanged();
+  });
+  tcpServer.listen(config.control.tcpPort, () => { socketProblems.delete('TCP control'); addLog(`TCP control on :${config.control.tcpPort}`); });
 }
 
 setInterval(() => {
@@ -788,6 +840,15 @@ setInterval(() => {
   stats.artnet.pps = stats.artnet.in - lastCounts.artnet;
   lastCounts = { osc: stats.osc.in, artnet: stats.artnet.in };
   for (const u of anMon.values()) { u.pps = u.count - u.prev; u.prev = u.count; }
+  // housekeeping: forget universes the desk stopped sending
+  const now = Date.now();
+  let releasedHeld = false;
+  for (const [u, t] of lastSeen) {
+    if (now - t > 10000 && gated.delete(u)) { addLog(`Universe ${u} stopped arriving — no longer held`); releasedHeld = true; }
+    if (now - t > 300000) { lastSeen.delete(u); lastDmx.delete(u); }
+  }
+  for (const [u, m] of anMon) if (now - m.last > 300000) anMon.delete(u);
+  if (releasedHeld) stateChanged();
   if (sseClients.size) {
     const payload = `data: ${JSON.stringify(publicState())}\n\n`;
     for (const res of sseClients) res.write(payload);
@@ -900,6 +961,7 @@ openSockets();
 startTcp();
 startWeb();
 scheduleUpdateChecks();
+if (rolledBackNote) { addLog(rolledBackNote); update.error = rolledBackNote; }
 if (loadNote) { addLog(loadNote); saveConfig(); } // write the repaired settings back so the damaged file is gone
 addLog(`Started — owner ${config.state.owner}${config.state.locked ? ' (locked)' : ''}`);
 

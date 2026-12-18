@@ -1,5 +1,6 @@
 [Unit]
 Description=Resolume Control Arbiter
+StartLimitIntervalSec=0
 After=network-online.target
 Wants=network-online.target
 

@@ -84,6 +84,17 @@
   .dmx div i { position:absolute; left:0; right:0; bottom:0; background:var(--lx); opacity:.55; }
   .dmx div b { position:relative; font-weight:400; color:#ddd; padding-bottom:2px; }
   .dmx div.ch { outline:1px solid var(--pro7); }
+  .seg { display:inline-flex; background:#0b0b0b; border:1px solid var(--line); border-radius:9px; padding:2px; }
+  .seg button { background:none; border:none; color:var(--dim); font-size:13px; padding:5px 12px; border-radius:7px; cursor:pointer; }
+  .seg button.on { background:#262626; color:var(--text); }
+  .utsum { font-size:14px; margin-top:12px; }
+  .utsum b { font-family:ui-monospace, monospace; }
+  .utlist { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:6px; margin-top:10px; max-height:420px; overflow:auto; }
+  .ut { position:relative; display:flex; justify-content:space-between; gap:8px; padding:7px 10px 9px; background:#0b0b0b; border:1px solid var(--line); border-radius:8px; font:12.5px ui-monospace, monospace; overflow:hidden; }
+  .ut .n { color:var(--dim); } .ut .v { color:var(--text); } .ut .p { color:var(--both); min-width:38px; text-align:right; }
+  .ut::after { content:''; position:absolute; left:0; bottom:0; height:2px; width:var(--p); background:var(--both); }
+  .ut.chg { border-color:var(--both); }
+  .updBadge { display:none; background:var(--pro7); color:#000; border:none; border-radius:20px; padding:4px 11px; font-size:12.5px; font-weight:600; cursor:pointer; white-space:nowrap; }
   .legend { display:flex; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--dim); margin-top:10px; align-items:center; }
   .vl td { padding:6px 4px; } .vl input { padding:7px 8px; }
   .roleRow { display:grid; grid-template-columns:200px 1fr; gap:12px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); }
@@ -117,13 +128,19 @@
     <button data-page="network">Network</button>
     <button data-page="settings">Settings</button>
   </nav>
-  <div class="row" style="gap:8px;font-size:13px;white-space:nowrap"><span class="dot" id="conn"></span><span id="connText">Connecting…</span></div>
+  <div class="row" style="gap:8px;font-size:13px;white-space:nowrap"><button class="updBadge" id="updBadge">Update ready</button><span class="dot" id="conn"></span><span id="connText">Connecting…</span></div>
 </header>
 <main>
   <section class="card banner" id="netPending" style="display:none;margin-bottom:16px">
     <h2 style="color:var(--pro7)">Keep the new network settings?</h2>
     <p class="sub" style="margin-bottom:12px">They'll undo themselves in <b id="netCountdown">–</b> seconds unless you keep them. If this page stopped updating, the change cut you off and it will undo itself. Just wait.</p>
     <div class="row"><button class="btn warn" id="netKeep">Keep changes</button><button class="btn" id="netRevert">Undo now</button></div>
+  </section>
+
+  <section class="card" id="probCard" style="display:none;margin-bottom:16px;border-color:var(--none)">
+    <h2 style="color:var(--none)">Something can't listen</h2>
+    <div id="probList" style="font-size:14px"></div>
+    <div class="hint">Change the port in Settings, or stop the other program using it.</div>
   </section>
 
   <!-- ================= CONTROL ================= -->
@@ -217,8 +234,10 @@
     </section>
 
     <section class="card">
-      <h2>Art-Net universes</h2>
-      <p class="sub">Click a universe to see all 512 channels live.</p>
+      <div class="row" style="margin-bottom:12px">
+        <div style="flex:1"><h2 style="margin:0;font-size:15px">Art-Net universes</h2><div class="hint" style="margin:2px 0 0">Click a universe to see its channels live.</div></div>
+        <div class="seg" id="artView"><button data-v="grid">Grid</button><button data-v="text">Text</button></div>
+      </div>
       <div class="scroll" style="max-height:220px">
         <table class="unis">
           <thead><tr><th>Universe</th><th>Net.Sub.Uni</th><th>From</th><th>Packets/s</th><th>What happened</th><th>Last seen</th></tr></thead>
@@ -228,6 +247,7 @@
       <div class="legend"><span class="tag t-fwd">sent on</span> passed to Resolume <span class="tag t-blocked">blocked</span> lighting not in control <span class="tag t-held">held</span> waiting for the desk to change <span class="tag t-control">control</span> the control-channel universe</div>
       <div class="hint" id="dmxTitle" style="margin-top:14px"></div>
       <div class="dmx" id="dmx" style="display:none"></div>
+      <div id="dmxText" style="display:none"><div class="utsum" id="utSum"></div><div class="utlist" id="utList"></div></div>
     </section>
   </div>
 
@@ -392,6 +412,7 @@ $('updInstall').onclick = async () => {
   $('updInstall').textContent = 'Installing…';
   await post('/api/update/install');
 };
+$('updBadge').onclick = () => { showPage('control'); window.scrollTo({ top: 0, behavior: 'smooth' }); };
 $('updCheck').onclick = async (e) => {
   e.preventDefault();
   $('updCheck').textContent = 'Checking…';
@@ -441,7 +462,7 @@ function renderControl(s) {
   $('ck1').className = `dot ${so.last ? 'ok' : ''}`; $('ck2').className = `dot ${sa.last ? 'ok' : ''}`;
   $('ck3').className = `dot ${so.fwd || sa.fwd ? 'ok' : ''}`;
   $('setupCard').style.display = so.last && sa.last ? 'none' : '';
-  $('log').textContent = s.log.join('\n');
+  $('log').textContent = s.log.map((l) => `${new Date(l.t).toLocaleTimeString()}  ${l.msg}`).join('\n');
 }
 
 function renderUpdate(u) {
@@ -450,13 +471,23 @@ function renderUpdate(u) {
   $('ver').textContent = !u.checkedAt && !u.error ? `Version ${u.current || '…'} · checking for updates…` : u.error ? `Version ${u.current} · couldn't check for updates: ${u.error}`
     : `Version ${u.current} · ${u.available ? 'update available' : 'up to date'} · checked ${checked}`;
   $('updCard').style.display = u.available || u.installing ? '' : 'none';
+  $('updBadge').style.display = u.available || u.installing ? 'inline-block' : 'none';
+  $('updBadge').textContent = u.installing ? 'Installing…' : 'Update ready';
   $('updInfo').textContent = `${u.changes.length} change${u.changes.length === 1 ? '' : 's'} since your version (${u.current} → ${u.latest})`;
   $('updChanges').textContent = u.changes.join('\n');
   $('updInstall').textContent = u.installing ? 'Installing…' : 'Install update';
 }
 
+let knownVersion = null;
 function render(s) {
+  // the Pi restarted on new code: reload so this page matches it
+  if (s.update.current) {
+    if (knownVersion && knownVersion !== s.update.current) { location.reload(); return; }
+    knownVersion = s.update.current;
+  }
   state = s;
+  $('probCard').style.display = s.problems.length ? '' : 'none';
+  $('probList').innerHTML = s.problems.map((p) => `<div><b>${esc(p.name)}:</b> ${esc(p.msg)}</div>`).join('');
   renderUpdate(s.update);
   renderControl(s);
   renderNetworkStatus(s.network);
@@ -496,10 +527,51 @@ function drawOsc() {
     : `<tr><td colspan="6" style="color:var(--dim)">${oscEntries.length ? 'Nothing matches the filter' : 'No OSC received yet'}</td></tr>`;
 }
 
+// ---- Grid / Text view (remembered per browser) ----
+let artMode = 'grid';
+try { artMode = localStorage.getItem('arbiter_artnet_view') || 'grid'; } catch {}
+const tv = { uni: null, vals: new Uint8Array(512), changedAt: new Float64Array(512), lastChg: null, primed: false };
+const pct = (v) => Math.round(v / 2.55);
+function setArtMode(m) {
+  artMode = m;
+  document.querySelectorAll('#artView button').forEach((b) => b.classList.toggle('on', b.dataset.v === m));
+  try { localStorage.setItem('arbiter_artnet_view', m); } catch {}
+}
+document.querySelectorAll('#artView button').forEach((b) => b.onclick = () => setArtMode(b.dataset.v));
+setArtMode(artMode);
+
+function trackText(uni, data) {
+  if (tv.uni !== uni) { tv.uni = uni; tv.vals.fill(0); tv.changedAt.fill(0); tv.lastChg = null; tv.primed = false; }
+  const now = performance.now();
+  for (let i = 0; i < 512; i++) {
+    const v = data[i] ?? 0;
+    if (tv.vals[i] !== v) {
+      if (tv.primed) { tv.lastChg = { ch: i + 1, from: tv.vals[i], to: v }; tv.changedAt[i] = now; }
+      tv.vals[i] = v;
+    }
+  }
+  tv.primed = true;
+}
+
+function renderText() {
+  const now = performance.now();
+  let active = 0, rows = '';
+  for (let i = 0; i < 512; i++) {
+    const v = tv.vals[i]; if (!v) continue;
+    active++;
+    const chg = now - tv.changedAt[i] < 1200 ? ' chg' : '';
+    rows += `<div class="ut${chg}" style="--p:${pct(v)}%"><span class="n">CH ${String(i + 1).padStart(3, '0')}</span><span class="v">${v}</span><span class="p">${pct(v)}%</span></div>`;
+  }
+  let sum = active ? `<b>${active}</b> channel${active === 1 ? '' : 's'} up.` : 'All 512 channels at <b>0</b>.';
+  if (tv.lastChg) { const c = tv.lastChg; sum += ` Last change: <b>ch ${c.ch}</b> ${c.from} → <b>${c.to}</b> (${pct(c.to)}%)`; }
+  $('utSum').innerHTML = sum;
+  $('utList').innerHTML = rows;
+}
+
 function ago(ms) { return ms < 1500 ? '<span style="color:var(--both)">now</span>' : `<span style="color:var(--dim)">${Math.round(ms / 1000)}s ago</span>`; }
 
 async function pollMonitor() {
-  if (page === 'monitor') {
+  if (page === 'monitor' && !document.hidden) {
     try {
       const q = `oscSince=${oscPaused ? 1e15 : oscSince}` + (selUni !== null ? `&universe=${selUni}` : '');
       const m = await (await fetch(`/api/monitor?${q}`)).json();
@@ -511,18 +583,28 @@ async function pollMonitor() {
         `<td>${esc(u.src)}</td><td>${u.pps}</td><td>${tag(u.status, true)}</td><td>${ago(u.age)}</td></tr>`).join('')
         : '<tr><td colspan="6" style="color:var(--dim)">Nothing received yet</td></tr>';
       document.querySelectorAll('#uniRows tr[data-u]').forEach((tr) => tr.onclick = () => { selUni = Number(tr.dataset.u); });
-      $('dmx').style.display = m.data ? '' : 'none';
-      if (m.data) {
-        const ctlU = cfgCache?.artnet?.controlEnabled ? Number(cfgCache.artnet.controlUniverse) : -1, ctlCh = Number(cfgCache?.artnet?.controlChannel);
-        $('dmxTitle').textContent = `Universe ${selUni} — hover a cell for its channel number` + (selUni === ctlU ? ` · the outlined cell is the control channel (${ctlCh})` : '');
-        for (let i = 0; i < 512; i++) {
-          const v = m.data[i] ?? 0, c = dmxCells[i];
-          c.firstChild.style.height = `${(v / 255) * 100}%`;
-          c.lastChild.textContent = v;
-          c.classList.toggle('ch', selUni === ctlU && i + 1 === ctlCh);
+      $('dmx').style.display = m.data && artMode === 'grid' ? '' : 'none';
+      $('dmxText').style.display = m.data && artMode === 'text' ? '' : 'none';
+      if (!m.data) $('dmxTitle').textContent = '';
+      else {
+        const ctlU = cfgCache?.artnet?.controlEnabled ? Number(cfgCache.artnet.controlUniverse) : -1;
+        const ctlCh = Number(cfgCache?.artnet?.controlChannel);
+        const isCtl = selUni === ctlU;
+        trackText(selUni, m.data);
+        if (artMode === 'text') {
+          $('dmxTitle').textContent = `Universe ${selUni} — channels above 0` + (isCtl ? ` · control channel is ${ctlCh}` : '');
+          renderText();
+        } else {
+          $('dmxTitle').textContent = `Universe ${selUni} — hover a cell for its channel number` + (isCtl ? ` · the outlined cell is the control channel (${ctlCh})` : '');
+          for (let i = 0; i < 512; i++) {
+            const v = m.data[i] ?? 0, c = dmxCells[i];
+            c.firstChild.style.height = `${(v / 255) * 100}%`;
+            c.lastChild.textContent = v;
+            c.classList.toggle('ch', isCtl && i + 1 === ctlCh);
+          }
         }
-      } else $('dmxTitle').textContent = '';
-    } catch {}
+      }
+    } catch (e) { console.error('monitor update failed', e); }
   }
   setTimeout(pollMonitor, 200);
 }
