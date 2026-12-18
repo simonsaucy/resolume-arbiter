@@ -19,7 +19,7 @@ PRO7 · LIGHTING · BOTH · NONE
 | Q-SYS | TCP :7200, qsys/ResolumeArbiter.lua | no |
 | Companion | TCP :7200, companion-module-resolume-arbiter | no |
 | HTTP | GET /api/owner/pro7, /api/lock/toggle, POST /api/owner {"owner":"BOTH"} | no |
-| OSC | :7100  /arbiter/owner "LIGHTING"  or /arbiter/owner/pro7 | yes |
+| OSC | /arbiter/owner/pro7 etc. on the OSC control port (7100) **or the Pro7 port (7001)** | yes |
 | DMX | control universe/channel (set in web UI) | yes |
 
 DMX control channel: 0–49 no change · 50–99 Pro7 · 100–149 Lighting · 150–199 Both · 200–255 Nobody.
@@ -53,3 +53,19 @@ and restarts the service (control drops for ~2 seconds). Settings live in `confi
 not in git, so updates never overwrite them.
 Private repo: add a read-only deploy key on the Pi (`ssh-keygen`, paste the .pub into the repo's
 Settings → Deploy keys) and clone with the `git@github.com:` URL.
+
+## Dashboard pages
+- **Control:** owner buttons, Lock, wait-for-desk-change, live stats, log, update banner.
+- **Monitor:** live OSC log (address, args, source, forwarded/blocked) with filter and pause,
+  and an Art-Net universe list (source, packets/s, forwarded/blocked/held) with a 512-channel view.
+- **Network:** tagged VLANs on one port. Give each VLAN an ID, the Pi's IP/prefix, and a role:
+  Control, OSC (ProPresenter in) or DMX (Art-Net in). Apply creates `arb-vlan<ID>` connections in
+  NetworkManager. If you don't press Keep within 90 s, it reverts automatically (also after a crash/reboot).
+  The web page and TCP control always listen on every interface, so a bad VLAN setting can't lock you out.
+- **Settings:** ports/IPs plus a Remote control card for the DMX control channel and the OSC commands.
+
+## Stability notes
+- Art-Net from the Pi's own IPs is ignored (prevents forwarding loops).
+- With a DMX VLAN set, Art-Net is accepted only from that subnet, and desk broadcasts are received.
+- A bad config.json never crash-loops the service; invalid settings are rejected by the API.
+- Sockets re-bind automatically if an interface address changes.
