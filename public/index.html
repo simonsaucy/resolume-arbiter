@@ -9,147 +9,321 @@
           --pro7:#e0a020; --lx:#3a8dff; --both:#2ec27e; --none:#e04545; }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:15px -apple-system, "SF Pro Text", system-ui, sans-serif; }
-  header { display:flex; align-items:center; justify-content:space-between; padding:16px 20px; border-bottom:1px solid var(--line); }
+  header { display:flex; align-items:center; gap:20px; padding:14px 20px; border-bottom:1px solid var(--line); position:sticky; top:0; background:#000; z-index:5; }
   h1 { font-size:17px; margin:0; letter-spacing:.3px; }
+  nav { display:flex; gap:4px; flex:1; }
+  nav button { background:none; border:none; color:var(--dim); font-size:14px; padding:8px 12px; border-radius:7px; cursor:pointer; }
+  nav button.on { background:#1c1c1c; color:var(--text); }
   .dot { width:9px; height:9px; border-radius:50%; background:var(--none); display:inline-block; margin-right:8px; }
   .dot.on { background:var(--both); }
-  main { max-width:960px; margin:0 auto; padding:20px; display:grid; gap:16px; }
+  main { max-width:1100px; margin:0 auto; padding:20px; }
+  .page { display:grid; gap:16px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
-  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin:0 0 12px; }
+  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); margin:0 0 12px; display:flex; align-items:center; gap:10px; }
+  .card h2 .sp { flex:1; }
   .owners { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
-  .owners button { padding:26px 8px; font-size:17px; font-weight:600; border-radius:10px; border:2px solid var(--line);
-                   background:#181818; color:var(--text); cursor:pointer; }
+  .owners button { padding:26px 8px; font-size:17px; font-weight:600; border-radius:10px; border:2px solid var(--line); background:#181818; color:var(--text); cursor:pointer; }
   .owners button.active[data-o=PRO7] { background:var(--pro7); border-color:var(--pro7); color:#000; }
   .owners button.active[data-o=LIGHTING] { background:var(--lx); border-color:var(--lx); color:#000; }
   .owners button.active[data-o=BOTH] { background:var(--both); border-color:var(--both); color:#000; }
   .owners button.active[data-o=NONE] { background:var(--none); border-color:var(--none); color:#000; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px; }
-  .toggle { padding:10px 14px; border-radius:8px; border:1px solid var(--line); background:#181818; color:var(--text); cursor:pointer; font-size:14px; }
-  .toggle.on { background:#fff; color:#000; }
+  .btn { padding:9px 14px; border-radius:8px; border:1px solid var(--line); background:#181818; color:var(--text); cursor:pointer; font-size:14px; }
+  .btn.on { background:#fff; color:#000; }
+  .btn.sm { padding:5px 10px; font-size:12px; }
+  .btn.primary { background:var(--lx); border-color:var(--lx); color:#000; font-weight:600; }
+  .btn.warn { background:var(--pro7); border-color:var(--pro7); color:#000; font-weight:600; }
+  .btn.danger { color:var(--none); }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
   .stat { display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--line); font-family:"Geist Mono", ui-monospace, monospace; font-size:13px; }
   .stat:last-child { border:none; }
   .stat span:first-child { color:var(--dim); }
   .live { color:var(--both); } .stale { color:var(--dim); }
   label { display:block; font-size:12px; color:var(--dim); margin:10px 0 4px; }
-  input { width:100%; padding:9px 10px; background:#000; border:1px solid var(--line); border-radius:7px; color:var(--text); font:13px ui-monospace, monospace; }
-  input[type=checkbox] { width:auto; }
+  input, select { width:100%; padding:8px 10px; background:#000; border:1px solid var(--line); border-radius:7px; color:var(--text); font:13px ui-monospace, monospace; }
+  input[type=checkbox] { width:auto; accent-color:var(--lx); }
   .fields { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:0 14px; }
-  .save { margin-top:14px; padding:10px 18px; border-radius:8px; border:none; background:var(--lx); color:#000; font-weight:600; cursor:pointer; }
   pre { margin:0; max-height:220px; overflow:auto; font:12px ui-monospace, monospace; color:var(--dim); white-space:pre-wrap; }
-  .note { font-size:12px; color:var(--dim); margin-top:8px; }
-  @media (max-width:640px) { .owners { grid-template-columns:1fr 1fr; } .grid2 { grid-template-columns:1fr; } }
+  .note { font-size:12px; color:var(--dim); margin-top:8px; line-height:1.5; }
+  .err { color:var(--none); font-size:13px; margin-top:8px; }
+  table { width:100%; border-collapse:collapse; font:12px ui-monospace, monospace; }
+  th { text-align:left; color:var(--dim); font-weight:500; padding:6px 8px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--card); }
+  td { padding:5px 8px; border-bottom:1px solid #191919; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:420px; }
+  .scroll { max-height:340px; overflow:auto; }
+  .tag { display:inline-block; padding:1px 7px; border-radius:5px; font-size:11px; font-weight:600; }
+  .t-fwd { background:#123d27; color:#5fe0a0; } .t-blocked { background:#3d1414; color:#ff8a8a; }
+  .t-held { background:#3d2e0d; color:#f3c063; } .t-control { background:#14233d; color:#8ab8ff; }
+  .unis tr { cursor:pointer; } .unis tr.sel td { background:#1a2333; }
+  .dmx { display:grid; grid-template-columns:repeat(32,1fr); gap:2px; margin-top:12px; }
+  .dmx div { position:relative; height:26px; background:#0a0a0a; border-radius:3px; font:10px ui-monospace, monospace; display:flex; align-items:flex-end; justify-content:center; overflow:hidden; }
+  .dmx div i { position:absolute; left:0; right:0; bottom:0; background:var(--lx); opacity:.55; }
+  .dmx div b { position:relative; font-weight:400; color:#ddd; padding-bottom:2px; }
+  .dmx div.ch { outline:1px solid var(--pro7); }
+  .vl td { padding:6px 6px; } .vl input { padding:6px 8px; }
+  .roles label { display:inline-flex; gap:5px; align-items:center; margin:0 10px 0 0; color:var(--text); font-size:13px; }
+  .banner { border-color:var(--pro7); }
+  @media (max-width:700px) {
+    header { flex-wrap:wrap; gap:8px 12px; padding:10px 14px; }
+    h1 { flex:1; font-size:16px; }
+    header > div { font-size:13px; }
+    nav { order:3; flex-basis:100%; overflow-x:auto; }
+    main { padding:12px; }
+    th:nth-child(2), td:nth-child(2), th:nth-child(3), td:nth-child(3) { display:none; }
+    .unis th:nth-child(3), .unis td:nth-child(3) { display:table-cell; }
+    .owners { grid-template-columns:1fr 1fr; } .grid2 { grid-template-columns:1fr; } .dmx { grid-template-columns:repeat(16,1fr); } nav button { padding:8px 7px; } }
 </style>
 </head>
 <body>
 <header>
   <h1>Resolume Arbiter</h1>
-  <div><span class="dot" id="conn"></span><span id="connText">Connecting…</span></div>
+  <nav>
+    <button data-page="control" class="on">Control</button>
+    <button data-page="monitor">Monitor</button>
+    <button data-page="network">Network</button>
+    <button data-page="settings">Settings</button>
+  </nav>
+  <div style="white-space:nowrap"><span class="dot" id="conn"></span><span id="connText">Connecting…</span></div>
 </header>
 <main>
-  <section class="card" id="updCard" style="display:none;border-color:var(--pro7)">
-    <h2 style="color:var(--pro7)">Update ready</h2>
-    <div id="updInfo" style="font-size:14px"></div>
-    <pre id="updChanges" style="margin-top:10px;color:var(--text)"></pre>
-    <div class="row">
-      <button class="save" id="updInstall" style="background:var(--pro7);margin:0">Install update</button>
-      <span class="note" id="updMsg">Restarts the arbiter. Control drops for about 2 seconds, so don't install during a service.</span>
-    </div>
-  </section>
-  <section class="card">
-    <h2>Who has control</h2>
-    <div class="owners">
-      <button data-o="PRO7">ProPresenter</button>
-      <button data-o="LIGHTING">Lighting</button>
-      <button data-o="BOTH">Both</button>
-      <button data-o="NONE">Nobody</button>
-    </div>
-    <div class="row">
-      <button class="toggle" id="lock">Lock: off</button>
-      <button class="toggle" id="wait">Wait for desk change: off</button>
-      <span class="note" id="held"></span>
-    </div>
-    <div class="note">Lock ignores owner requests from OSC and the DMX control channel. This page, the HTTP API, Q-SYS and Companion (TCP) always work.</div>
+  <!-- pending network change: shown on every page -->
+  <section class="card banner" id="netPending" style="display:none;margin-bottom:16px">
+    <h2 style="color:var(--pro7)">Network change pending</h2>
+    <div style="font-size:14px">Reverts automatically in <b id="netCountdown">–</b>s unless you keep it. If this page stops updating, the change cut you off and it will undo itself.</div>
+    <div class="row"><button class="btn warn" id="netKeep">Keep changes</button><button class="btn" id="netRevert">Revert now</button></div>
   </section>
 
-  <div class="grid2">
-    <section class="card">
-      <h2>ProPresenter OSC</h2>
-      <div class="stat"><span>Status</span><span id="oscLive">—</span></div>
-      <div class="stat"><span>Packets/s</span><span id="oscPps">0</span></div>
-      <div class="stat"><span>Forwarded</span><span id="oscFwd">0</span></div>
-      <div class="stat"><span>Blocked</span><span id="oscBlk">0</span></div>
+  <div class="page" id="page-control">
+    <section class="card banner" id="updCard" style="display:none">
+      <h2 style="color:var(--pro7)">Update ready</h2>
+      <div id="updInfo" style="font-size:14px"></div>
+      <pre id="updChanges" style="margin-top:10px;color:var(--text)"></pre>
+      <div class="row">
+        <button class="btn warn" id="updInstall">Install update</button>
+        <span class="note" style="margin:0">Restarts the arbiter. Control drops for about 2 seconds, so don't install during a service.</span>
+      </div>
     </section>
+
     <section class="card">
-      <h2>Lighting Art-Net</h2>
-      <div class="stat"><span>Status</span><span id="anLive">—</span></div>
-      <div class="stat"><span>Packets/s</span><span id="anPps">0</span></div>
-      <div class="stat"><span>Forwarded</span><span id="anFwd">0</span></div>
-      <div class="stat"><span>Blocked / held</span><span id="anBlk">0</span></div>
+      <h2>Who has control</h2>
+      <div class="owners">
+        <button data-o="PRO7">ProPresenter</button>
+        <button data-o="LIGHTING">Lighting</button>
+        <button data-o="BOTH">Both</button>
+        <button data-o="NONE">Nobody</button>
+      </div>
+      <div class="row">
+        <button class="btn" id="lock">Lock: off</button>
+        <button class="btn" id="wait">Wait for desk change: off</button>
+        <span class="note" id="held" style="margin:0"></span>
+      </div>
+      <div class="note">Lock ignores owner requests from OSC and the DMX control channel. This page, the HTTP API, Q-SYS and Companion always work.</div>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>ProPresenter OSC</h2>
+        <div class="stat"><span>Status</span><span id="oscLive">—</span></div>
+        <div class="stat"><span>Packets/s</span><span id="oscPps">0</span></div>
+        <div class="stat"><span>Forwarded</span><span id="oscFwd">0</span></div>
+        <div class="stat"><span>Blocked</span><span id="oscBlk">0</span></div>
+      </section>
+      <section class="card">
+        <h2>Lighting Art-Net</h2>
+        <div class="stat"><span>Status</span><span id="anLive">—</span></div>
+        <div class="stat"><span>Packets/s</span><span id="anPps">0</span></div>
+        <div class="stat"><span>Forwarded</span><span id="anFwd">0</span></div>
+        <div class="stat"><span>Blocked / held</span><span id="anBlk">0</span></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>Log</h2>
+      <pre id="log"></pre>
     </section>
   </div>
 
-  <section class="card">
-    <h2>Settings</h2>
-    <form id="cfg">
-      <div class="fields">
-        <div><label>Pro7 OSC listen port</label><input name="osc.listenPort" type="number"></div>
-        <div><label>Resolume OSC host</label><input name="osc.resolumeHost"></div>
-        <div><label>Resolume OSC port</label><input name="osc.resolumePort" type="number"></div>
-        <div><label>Art-Net bind address</label><input name="artnet.bindAddress"></div>
-        <div><label>Resolume Art-Net host</label><input name="artnet.resolumeHost"></div>
-        <div><label>DMX control universe (-1 = off)</label><input name="artnet.controlUniverse" type="number"></div>
-        <div><label>DMX control channel (1–512)</label><input name="artnet.controlChannel" type="number"></div>
-        <div><label>Pass control universe to Resolume</label><input name="artnet.passControlUniverse" type="checkbox"></div>
-        <div><label>TCP control port (Q-SYS/Companion)</label><input name="control.tcpPort" type="number"></div>
-        <div><label>OSC control port</label><input name="control.oscPort" type="number"></div>
-        <div><label>OSC feedback host</label><input name="control.feedbackHost"></div>
-        <div><label>OSC feedback port</label><input name="control.feedbackPort" type="number"></div>
-        <div><label>Web port (needs restart)</label><input name="web.port" type="number"></div>
+  <div class="page" id="page-monitor" style="display:none">
+    <section class="card">
+      <h2>OSC monitor <span class="sp"></span>
+        <input id="oscFilter" placeholder="Filter address" style="width:200px;text-transform:none;letter-spacing:0">
+        <button class="btn sm" id="oscPause">Pause</button>
+        <button class="btn sm" id="monClear">Clear</button>
+      </h2>
+      <div class="scroll" id="oscScroll">
+        <table>
+          <thead><tr><th style="width:90px">Time</th><th style="width:120px">From</th><th style="width:70px">Port</th><th>Address</th><th>Args</th><th style="width:80px">Result</th></tr></thead>
+          <tbody id="oscRows"></tbody>
+        </table>
       </div>
-      <button class="save" type="submit">Save &amp; apply</button>
-      <div class="note">DMX control channel: 0–49 no change · 50–99 ProPresenter · 100–149 Lighting · 150–199 Both · 200–255 Nobody</div>
-    </form>
-  </section>
+      <div class="note">Pro7 = messages on the ProPresenter port. Control = /arbiter/… messages. Newest at the top, last 300 kept.</div>
+    </section>
 
-  <section class="card">
-    <h2>Log</h2>
-    <pre id="log"></pre>
-  </section>
-  <div class="note" style="text-align:center;padding-bottom:20px">
-    <span id="ver">Version —</span> · <a href="#" id="updCheck" style="color:var(--dim)">Check for updates</a>
+    <section class="card">
+      <h2>Art-Net monitor</h2>
+      <div class="scroll" style="max-height:200px">
+        <table class="unis">
+          <thead><tr><th>Universe</th><th>Net.Sub.Uni</th><th>From</th><th>Packets/s</th><th>Result</th><th>Last seen</th></tr></thead>
+          <tbody id="uniRows"><tr><td colspan="6" style="color:var(--dim)">No Art-Net received yet</td></tr></tbody>
+        </table>
+      </div>
+      <div class="note" id="dmxTitle">Click a universe to see its 512 channels.</div>
+      <div class="dmx" id="dmx"></div>
+    </section>
+  </div>
+
+  <div class="page" id="page-network" style="display:none">
+    <section class="card">
+      <h2>What the arbiter is listening on</h2>
+      <div class="grid2" style="gap:0 24px">
+        <div>
+          <div class="stat"><span>Control (web, TCP, OSC control)</span><span id="bControl">–</span></div>
+          <div class="stat"><span>ProPresenter OSC in</span><span id="bOsc">–</span></div>
+          <div class="stat"><span>Art-Net in</span><span id="bDmx">–</span></div>
+        </div>
+        <div>
+          <div class="stat"><span>To Resolume OSC via</span><span id="bROsc">–</span></div>
+          <div class="stat"><span>To Resolume Art-Net via</span><span id="bRAn">–</span></div>
+          <div class="stat"><span>Interfaces</span><span id="ifList" style="text-align:right">–</span></div>
+        </div>
+      </div>
+      <div class="note">The web page and TCP control always listen on every interface so you can't lock yourself out.</div>
+    </section>
+
+    <section class="card">
+      <h2>Tagged VLANs</h2>
+      <div class="fields" style="grid-template-columns:200px 1fr">
+        <div><label>Physical port</label><input id="nParent" placeholder="eth0"></div>
+        <div class="roles"><label style="display:block;color:var(--dim);font-size:12px;margin:10px 0 8px">Untagged (native) network is used for</label>
+          <label><input type="checkbox" data-ur="control"> Control</label>
+          <label><input type="checkbox" data-ur="osc"> OSC</label>
+          <label><input type="checkbox" data-ur="dmx"> DMX</label>
+        </div>
+      </div>
+      <table class="vl" style="margin-top:14px">
+        <thead><tr><th style="width:90px">VLAN ID</th><th style="width:160px">Name</th><th style="width:180px">Pi IP / prefix</th><th>Used for</th><th style="width:70px">Status</th><th style="width:40px"></th></tr></thead>
+        <tbody id="vlRows"></tbody>
+      </table>
+      <div class="row">
+        <button class="btn sm" id="vlAdd">+ Add VLAN</button>
+        <span class="sp" style="flex:1"></span>
+        <button class="btn primary" id="netApply">Apply</button>
+      </div>
+      <div class="err" id="netErr"></div>
+      <div class="note" id="netNote">
+        Set the switch port to: native/untagged = your control network, tagged = each VLAN listed here.
+        Each role (Control, OSC, DMX) can live on one network. Apply makes the VLAN interfaces on the Pi;
+        if you don't press Keep within 90 seconds, everything goes back to how it was.
+      </div>
+    </section>
+  </div>
+
+  <div class="page" id="page-settings" style="display:none">
+    <section class="card">
+      <h2>Settings</h2>
+      <form id="cfg">
+        <div class="fields">
+          <div><label>Pro7 OSC listen port</label><input name="osc.listenPort" type="number"></div>
+          <div><label>Resolume OSC host</label><input name="osc.resolumeHost"></div>
+          <div><label>Resolume OSC port</label><input name="osc.resolumePort" type="number"></div>
+          <div><label>Resolume Art-Net host</label><input name="artnet.resolumeHost"></div>
+          <div><label>Art-Net bind (if no DMX VLAN)</label><input name="artnet.bindAddress"></div>
+          <div><label>TCP control port (Q-SYS/Companion)</label><input name="control.tcpPort" type="number"></div>
+          <div><label>OSC control port</label><input name="control.oscPort" type="number"></div>
+          <div><label>OSC feedback host</label><input name="control.feedbackHost"></div>
+          <div><label>OSC feedback port</label><input name="control.feedbackPort" type="number"></div>
+          <div><label>Web port (needs restart)</label><input name="web.port" type="number"></div>
+          <div><label>Update branch</label><input name="update.branch"></div>
+          <div><label>Check for updates every (min, 0 = off)</label><input name="update.checkMinutes" type="number"></div>
+        </div>
+        <div class="row"><button class="btn primary" type="submit">Save and apply</button><span class="note" id="cfgMsg" style="margin:0"></span></div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Remote control — switch who has control from the desk or ProPresenter</h2>
+      <div class="grid2">
+        <div>
+          <div style="font-weight:600;margin-bottom:6px">From the lighting desk (Art-Net)</div>
+          <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:14px"><input type="checkbox" id="rcDmxOn"> Use a DMX channel to switch control</label>
+          <div class="fields" style="grid-template-columns:1fr 1fr">
+            <div><label>Universe (Art-Net port address)</label><input id="rcUni" type="number" min="0" max="32767"></div>
+            <div><label>Channel (1–512)</label><input id="rcCh" type="number" min="1" max="512"></div>
+          </div>
+          <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:13px;margin-top:10px"><input type="checkbox" id="rcPass"> Also send this universe to Resolume</label>
+          <table style="margin-top:12px">
+            <tr><td>0–49</td><td>No change</td></tr>
+            <tr><td>50–99</td><td>ProPresenter</td></tr>
+            <tr><td>100–149</td><td>Lighting</td></tr>
+            <tr><td>150–199</td><td>Both</td></tr>
+            <tr><td>200–255</td><td>Nobody</td></tr>
+          </table>
+          <div class="stat" style="margin-top:10px"><span>Channel right now</span><span id="rcLive">–</span></div>
+          <div class="note">The desk should park the channel at 0 so it never takes control by accident. It only acts when the value moves into a new range.</div>
+        </div>
+        <div>
+          <div style="font-weight:600;margin-bottom:6px">From ProPresenter or anything that sends OSC</div>
+          <div class="note" style="margin-top:0">Send to the Pi on the <b>Pro7 OSC port</b> (<span id="rcP7Port">–</span>) or the <b>OSC control port</b> (<span id="rcCtlPort">–</span>). <code>/arbiter/…</code> messages are never passed to Resolume.</div>
+          <table style="margin-top:8px">
+            <tr><td>/arbiter/owner/pro7</td><td>ProPresenter</td></tr>
+            <tr><td>/arbiter/owner/lighting</td><td>Lighting</td></tr>
+            <tr><td>/arbiter/owner/both</td><td>Both</td></tr>
+            <tr><td>/arbiter/owner/none</td><td>Nobody</td></tr>
+            <tr><td>/arbiter/owner "LIGHTING"</td><td>Same, with a string argument</td></tr>
+            <tr><td>/arbiter/lock 1</td><td>Lock (unlock only from here, Q-SYS or Companion)</td></tr>
+            <tr><td>/arbiter/state</td><td>Send state to the OSC feedback host</td></tr>
+          </table>
+          <div class="note">While Lock is on, the desk channel and OSC owner commands are ignored.</div>
+        </div>
+      </div>
+      <div class="row"><button class="btn primary" id="rcSave">Save remote control</button><span class="note" id="rcMsg" style="margin:0"></span></div>
+    </section>
+  </div>
+
+  <div class="note" style="text-align:center;padding:20px 0">
+    <span id="ver">Version –</span> · <a href="#" id="updCheck" style="color:var(--dim)">Check for updates</a>
   </div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-let state = null;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let state = null, page = 'control';
 
 async function post(url, body) {
-  await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  return r.json();
 }
 
-document.querySelectorAll('.owners button').forEach((b) =>
-  b.addEventListener('click', () => post('/api/owner', { owner: b.dataset.o })));
+// ---------- tabs ----------
+function showPage(p) {
+  page = p;
+  document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', b.dataset.page === p));
+  document.querySelectorAll('.page').forEach((el) => { el.style.display = el.id === `page-${p}` ? '' : 'none'; });
+  if (p === 'network') loadNetworkForm();
+  location.hash = p;
+}
+document.querySelectorAll('nav button').forEach((b) => b.onclick = () => showPage(b.dataset.page));
+
+// ---------- control ----------
+document.querySelectorAll('.owners button').forEach((b) => b.onclick = () => post('/api/owner', { owner: b.dataset.o }));
 $('lock').onclick = () => post('/api/lock', { locked: !state?.locked });
 $('wait').onclick = () => post('/api/waitforchange', { enabled: !state?.waitForChange });
+$('updInstall').onclick = async () => {
+  if (!confirm('Install the update now? The arbiter restarts and control drops for about 2 seconds.')) return;
+  $('updInstall').textContent = 'Installing…';
+  await post('/api/update/install');
+};
+$('updCheck').onclick = async (e) => {
+  e.preventDefault();
+  $('updCheck').textContent = 'Checking…';
+  await post('/api/update/check');
+  $('updCheck').textContent = 'Check for updates';
+};
 
 function live(last) {
   if (!last) return '<span class="stale">no data</span>';
   const s = (Date.now() - last) / 1000;
   return s < 3 ? '<span class="live">receiving</span>' : `<span class="stale">${Math.round(s)}s ago</span>`;
 }
-
-$('updInstall').onclick = async () => {
-  if (!confirm('Install the update now? The arbiter restarts and control drops for about 2 seconds.')) return;
-  $('updInstall').textContent = 'Installing…';
-  await fetch('/api/update/install', { method: 'POST' });
-};
-$('updCheck').onclick = async (e) => {
-  e.preventDefault();
-  $('updCheck').textContent = 'Checking…';
-  await fetch('/api/update/check', { method: 'POST' });
-  $('updCheck').textContent = 'Check for updates';
-};
 
 function renderUpdate(u) {
   if (!u.enabled) { $('ver').textContent = 'Not installed from GitHub'; $('updCheck').style.display = 'none'; return; }
@@ -162,9 +336,25 @@ function renderUpdate(u) {
   $('updInstall').textContent = u.installing ? 'Installing…' : 'Install update';
 }
 
+function renderNetworkStatus(n) {
+  $('netPending').style.display = n.pending ? '' : 'none';
+  if (n.pending) $('netCountdown').textContent = n.pending.secondsLeft;
+  const b = n.bindings;
+  $('bControl').textContent = b.control; $('bOsc').textContent = b.osc; $('bDmx').textContent = b.dmx;
+  $('bROsc').textContent = b.resolumeOscVia; $('bRAn').textContent = b.resolumeArtnetVia;
+  $('ifList').textContent = n.interfaces.map((i) => `${i.name} ${i.cidr}`).join(' · ') || 'none';
+  document.querySelectorAll('[data-vstatus]').forEach((el) => {
+    const up = n.vlanUp[el.dataset.vstatus];
+    el.innerHTML = up === undefined ? '<span class="stale">not applied</span>' : up ? '<span class="live">up</span>' : '<span style="color:var(--none)">down</span>';
+  });
+  if (!n.supported) $('netNote').innerHTML = 'NetworkManager (nmcli) was not found on this machine, so VLAN settings are saved but not applied here.';
+}
+
 function render(s) {
   state = s;
   renderUpdate(s.update);
+  renderNetworkStatus(s.network);
+  renderRemote(s.dmxControl);
   document.querySelectorAll('.owners button').forEach((b) => b.classList.toggle('active', b.dataset.o === s.owner));
   $('lock').textContent = `Lock: ${s.locked ? 'ON' : 'off'}`;
   $('lock').classList.toggle('on', s.locked);
@@ -186,15 +376,146 @@ function connect() {
   es.onerror = () => { $('conn').classList.remove('on'); $('connText').textContent = 'Reconnecting…'; };
 }
 
+// ---------- monitor ----------
+let oscSince = 0, oscPaused = false, selUni = null, oscEntries = [];
+const dmxCells = [];
+for (let i = 0; i < 512; i++) {
+  const d = document.createElement('div');
+  d.title = `Ch ${i + 1}`;
+  d.innerHTML = '<i style="height:0"></i><b>0</b>';
+  $('dmx').appendChild(d);
+  dmxCells.push(d);
+}
+$('oscPause').onclick = () => { oscPaused = !oscPaused; $('oscPause').textContent = oscPaused ? 'Resume' : 'Pause'; $('oscPause').classList.toggle('on', oscPaused); };
+$('monClear').onclick = async () => { await post('/api/monitor/clear'); oscEntries = []; drawOsc(); };
+$('oscFilter').oninput = () => drawOsc();
+
+function tag(r) { return `<span class="tag t-${r}">${r === 'fwd' ? 'forwarded' : r}</span>`; }
+
+function drawOsc() {
+  const f = $('oscFilter').value.trim().toLowerCase();
+  const rows = oscEntries.filter((m) => !f || m.address.toLowerCase().includes(f)).slice(-300).reverse();
+  $('oscRows').innerHTML = rows.length ? rows.map((m) =>
+    `<tr><td>${new Date(m.t).toLocaleTimeString()}</td><td>${esc(m.src)}</td><td>${m.port === 'pro7' ? 'Pro7' : 'Control'}</td>` +
+    `<td title="${esc(m.address)}">${esc(m.address)}</td><td title="${esc(m.args)}">${esc(m.args)}</td><td>${tag(m.action)}</td></tr>`).join('')
+    : '<tr><td colspan="6" style="color:var(--dim)">No OSC received yet</td></tr>';
+}
+
+function ago(ms) { return ms < 1500 ? '<span class="live">now</span>' : `<span class="stale">${Math.round(ms / 1000)}s ago</span>`; }
+
+async function pollMonitor() {
+  if (page === 'monitor') {
+    try {
+      const q = `oscSince=${oscPaused ? 1e15 : oscSince}` + (selUni !== null ? `&universe=${selUni}` : '');
+      const m = await (await fetch(`/api/monitor?${q}`)).json();
+      if (!oscPaused && m.osc.length) { oscEntries.push(...m.osc); oscEntries = oscEntries.slice(-300); oscSince = m.oscSeq; drawOsc(); }
+      if (!oscPaused && !m.osc.length && m.oscSeq < oscSince) { oscSince = m.oscSeq; } // server cleared
+      $('uniRows').innerHTML = m.universes.length ? m.universes.map((u) =>
+        `<tr data-u="${u.universe}" class="${u.universe === selUni ? 'sel' : ''}"><td>${u.universe}</td><td>${u.net}.${u.subnet}.${u.uni}</td>` +
+        `<td>${esc(u.src)}</td><td>${u.pps}</td><td>${tag(u.status)}</td><td>${ago(u.age)}</td></tr>`).join('')
+        : '<tr><td colspan="6" style="color:var(--dim)">No Art-Net received yet</td></tr>';
+      document.querySelectorAll('#uniRows tr[data-u]').forEach((tr) => tr.onclick = () => { selUni = Number(tr.dataset.u); });
+      if (m.data) {
+        const ctlU = Number(cfgCache?.artnet?.controlUniverse), ctlCh = Number(cfgCache?.artnet?.controlChannel);
+        $('dmxTitle').textContent = `Universe ${selUni} · hover a cell for its channel number`;
+        for (let i = 0; i < 512; i++) {
+          const v = m.data[i] ?? 0, c = dmxCells[i];
+          c.firstChild.style.height = `${(v / 255) * 100}%`;
+          c.lastChild.textContent = v;
+          c.classList.toggle('ch', selUni === ctlU && i + 1 === ctlCh);
+        }
+      }
+    } catch {}
+  }
+  setTimeout(pollMonitor, 200);
+}
+
+// ---------- network ----------
+let netDraft = null;
+const ROLE_NAMES = { control: 'Control', osc: 'OSC', dmx: 'DMX' };
+
+function loadNetworkForm() {
+  if (!state) return;
+  netDraft = JSON.parse(JSON.stringify(state.network.config));
+  drawNetworkForm();
+}
+
+function drawNetworkForm() {
+  $('nParent').value = netDraft.parent;
+  document.querySelectorAll('[data-ur]').forEach((c) => c.checked = netDraft.untaggedRoles.includes(c.dataset.ur));
+  $('vlRows').innerHTML = netDraft.vlans.map((v, i) =>
+    `<tr><td><input type="number" min="1" max="4094" value="${v.id ?? ''}" data-i="${i}" data-k="id"></td>` +
+    `<td><input value="${esc(v.name || '')}" data-i="${i}" data-k="name" placeholder="Lighting"></td>` +
+    `<td><input value="${esc(v.address || '')}" data-i="${i}" data-k="address" placeholder="2.0.0.50/8"></td>` +
+    `<td class="roles">${Object.entries(ROLE_NAMES).map(([r, n]) =>
+      `<label><input type="checkbox" data-i="${i}" data-role="${r}" ${v.roles.includes(r) ? 'checked' : ''}> ${n}</label>`).join('')}</td>` +
+    `<td data-vstatus="${v.id}"></td><td><button class="btn sm danger" data-del="${i}" title="Remove">✕</button></td></tr>`).join('')
+    || '<tr><td colspan="6" style="color:var(--dim)">No tagged VLANs yet</td></tr>';
+  $('vlRows').querySelectorAll('input[data-k]').forEach((el) => el.oninput = () => {
+    const v = netDraft.vlans[el.dataset.i];
+    v[el.dataset.k] = el.dataset.k === 'id' ? Number(el.value) : el.value.trim();
+  });
+  $('vlRows').querySelectorAll('input[data-role]').forEach((el) => el.onchange = () => {
+    const v = netDraft.vlans[el.dataset.i];
+    v.roles = el.checked ? [...new Set([...v.roles, el.dataset.role])] : v.roles.filter((r) => r !== el.dataset.role);
+  });
+  $('vlRows').querySelectorAll('[data-del]').forEach((el) => el.onclick = () => { netDraft.vlans.splice(Number(el.dataset.del), 1); drawNetworkForm(); });
+  if (state) renderNetworkStatus(state.network);
+}
+
+$('nParent').oninput = () => { netDraft.parent = $('nParent').value.trim(); };
+document.querySelectorAll('[data-ur]').forEach((c) => c.onchange = () => {
+  netDraft.untaggedRoles = [...document.querySelectorAll('[data-ur]:checked')].map((x) => x.dataset.ur);
+});
+$('vlAdd').onclick = () => { netDraft.vlans.push({ id: null, name: '', address: '', roles: [] }); drawNetworkForm(); };
+$('netApply').onclick = async () => {
+  $('netErr').textContent = '';
+  if (!confirm('Apply these network settings? You have 90 seconds to keep them before they revert.')) return;
+  $('netApply').textContent = 'Applying…';
+  const r = await post('/api/network', netDraft).catch(() => ({ ok: false, error: 'lost connection' }));
+  $('netApply').textContent = 'Apply';
+  if (!r.ok) $('netErr').textContent = r.error;
+};
+$('netKeep').onclick = () => post('/api/network/confirm');
+$('netRevert').onclick = async () => { await post('/api/network/revert'); setTimeout(loadNetworkForm, 500); };
+
+// ---------- remote control ----------
+const RC_NAMES = { PRO7: 'ProPresenter', LIGHTING: 'Lighting', BOTH: 'Both', NONE: 'Nobody' };
+function fillRemote(c) {
+  $('rcDmxOn').checked = c.artnet.controlUniverse >= 0;
+  $('rcUni').value = c.artnet.controlUniverse >= 0 ? c.artnet.controlUniverse : 0;
+  $('rcCh').value = c.artnet.controlChannel;
+  $('rcPass').checked = !!c.artnet.passControlUniverse;
+  $('rcP7Port').textContent = c.osc.listenPort;
+  $('rcCtlPort').textContent = c.control.oscPort;
+}
+$('rcSave').onclick = async () => {
+  const r = await post('/api/config', { artnet: {
+    controlUniverse: $('rcDmxOn').checked ? Number($('rcUni').value) : -1,
+    controlChannel: Number($('rcCh').value), passControlUniverse: $('rcPass').checked } });
+  $('rcMsg').textContent = r.ok ? 'Saved' : r.error;
+  $('rcMsg').style.color = r.ok ? '' : 'var(--none)';
+  setTimeout(() => { $('rcMsg').textContent = ''; }, 3000);
+  loadConfig();
+};
+function renderRemote(d) {
+  if (!d.enabled) { $('rcLive').innerHTML = '<span class="stale">off</span>'; return; }
+  if (d.value === null) { $('rcLive').innerHTML = '<span class="stale">no data yet</span>'; return; }
+  const age = Date.now() - d.last;
+  $('rcLive').innerHTML = `${d.value} → ${d.request ? RC_NAMES[d.request] : 'no change'}` + (age > 3000 ? ` <span class="stale">(${Math.round(age / 1000)}s ago)</span>` : '');
+}
+
+// ---------- settings ----------
+let cfgCache = null;
 async function loadConfig() {
-  const cfg = await (await fetch('/api/config')).json();
+  cfgCache = await (await fetch('/api/config')).json();
+  fillRemote(cfgCache);
   for (const el of $('cfg').elements) {
     if (!el.name) continue;
     const [g, k] = el.name.split('.');
-    if (el.type === 'checkbox') el.checked = !!cfg[g][k]; else el.value = cfg[g][k];
+    if (el.type === 'checkbox') el.checked = !!cfgCache[g][k]; else el.value = cfgCache[g][k];
   }
 }
-
 $('cfg').onsubmit = async (e) => {
   e.preventDefault();
   const body = {};
@@ -204,12 +525,18 @@ $('cfg').onsubmit = async (e) => {
     body[g] ??= {};
     body[g][k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value.trim();
   }
-  await post('/api/config', body);
+  const r = await post('/api/config', body);
+  $('cfgMsg').textContent = r.ok ? 'Saved' : r.error;
+  $('cfgMsg').style.color = r.ok ? '' : 'var(--none)';
+  setTimeout(() => { $('cfgMsg').textContent = ''; }, 2000);
   loadConfig();
 };
 
 loadConfig();
 connect();
+pollMonitor();
+const start = location.hash.slice(1);
+if (['control', 'monitor', 'network', 'settings'].includes(start)) setTimeout(() => showPage(start), 300);
 </script>
 </body>
 </html>

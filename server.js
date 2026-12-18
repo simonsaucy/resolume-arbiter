@@ -7,6 +7,8 @@ const dgram = require('dgram');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { execFile } = require('child_process');
 
 const CONFIG_PATH = process.env.ARBITER_CONFIG || path.join(__dirname, 'config.json');
 const OWNERS = ['PRO7', 'LIGHTING', 'BOTH', 'NONE'];
@@ -30,6 +32,11 @@ const DEFAULTS = {
     controlUniverse: -1,       // -1 = DMX control disabled. Port-address (Net/Sub/Uni as one number)
     controlChannel: 512,       // 1-512
     passControlUniverse: false,
+  },
+  network: {
+    parent: 'eth0',                    // physical port carrying the tagged VLANs
+    untaggedRoles: ['control', 'osc'], // what the native/untagged network is used for
+    vlans: [],                         // [{ id: 20, name: 'Lighting', address: '2.0.0.50/8', roles: ['dmx'] }]
   },
   update: {
     branch: 'main',
@@ -66,8 +73,40 @@ function saveConfig() {
   fs.renameSync(tmp, CONFIG_PATH);
 }
 
+const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
+const isIp = (s) => /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(s || '') && s.split('.').every((o) => +o <= 255);
+
+function validateConfig(c) {
+  if (!isPort(c.web.port)) return 'Web port must be 1–65535';
+  if (!isPort(c.osc.listenPort)) return 'Pro7 OSC listen port must be 1–65535';
+  if (!isPort(c.osc.resolumePort)) return 'Resolume OSC port must be 1–65535';
+  if (!isPort(c.control.tcpPort)) return 'TCP control port must be 1–65535';
+  if (!isPort(c.control.oscPort)) return 'OSC control port must be 1–65535';
+  if (c.control.feedbackHost && !isIp(c.control.feedbackHost)) return 'OSC feedback host must be an IP address';
+  if (c.control.feedbackHost && !isPort(c.control.feedbackPort)) return 'OSC feedback port must be 1–65535';
+  if (!isIp(c.osc.resolumeHost)) return 'Resolume OSC host must be an IP address';
+  if (!isIp(c.artnet.resolumeHost)) return 'Resolume Art-Net host must be an IP address';
+  if (!isIp(c.artnet.bindAddress)) return 'Art-Net bind address must be an IP address (0.0.0.0 = all)';
+  if (!Number.isInteger(c.artnet.controlUniverse) || c.artnet.controlUniverse < -1 || c.artnet.controlUniverse > 32767) return 'DMX control universe must be -1 to 32767';
+  if (!Number.isInteger(c.artnet.controlChannel) || c.artnet.controlChannel < 1 || c.artnet.controlChannel > 512) return 'DMX control channel must be 1–512';
+  const ports = [c.osc.listenPort, c.control.oscPort, c.control.tcpPort, c.web.port];
+  if (new Set(ports.slice(0, 2)).size < 2) return 'Pro7 OSC port and OSC control port must be different';
+  if (c.control.tcpPort === c.web.port) return 'TCP control port and web port must be different';
+  if (ports.includes(6454)) return 'Port 6454 is reserved for Art-Net';
+  if (!/^[\w./-]{1,100}$/.test(c.update.branch || '')) return 'Update branch name is not valid';
+  if (!(Number(c.update.checkMinutes) >= 0)) return 'Update check minutes must be 0 or more';
+  return null;
+}
+
 let config = loadConfig();
 if (!OWNERS.includes(config.state.owner)) config.state.owner = 'BOTH';
+{
+  const bad = validateConfig(config);
+  if (bad) { // never crash-loop on a bad config file: fall back to defaults but keep state + network
+    console.log(`config.json invalid (${bad}) — using defaults`);
+    config = deepMerge(DEFAULTS, { state: config.state, network: config.network });
+  }
+}
 
 // ---------- runtime state ----------
 const stats = {
@@ -79,7 +118,38 @@ let lastCounts = { osc: 0, artnet: 0 };
 const lastDmx = new Map();   // universe -> Buffer (latest from desk)
 const gated = new Map();     // universe -> Buffer snapshot (held until desk changes)
 let lastControlRange = null;
+const dmxControl = { value: null, request: null, last: 0 };
 let log = [];
+
+// ---------- monitor buffers ----------
+const oscMon = [];             // recent OSC messages
+let oscSeq = 0;
+const anMon = new Map();       // universe -> { src, count, pps, prev, last, status, data }
+
+function fmtArg(a) {
+  if (typeof a === 'number') return Number.isInteger(a) ? String(a) : a.toFixed(3);
+  if (typeof a === 'string') return JSON.stringify(a);
+  return String(a);
+}
+
+function monitorOsc(buf, rinfo, port, action) {
+  let msgs;
+  try { msgs = parseOsc(buf); } catch { msgs = [{ address: '<unparsable>', args: [] }]; }
+  for (const m of msgs) {
+    oscMon.push({ seq: ++oscSeq, t: Date.now(), src: rinfo.address, port, address: m.address, args: m.args.map(fmtArg).join(' '), action });
+  }
+  if (oscMon.length > 300) oscMon.splice(0, oscMon.length - 300);
+}
+
+function monitorArtnet(universe, rinfo, data, status) {
+  let u = anMon.get(universe);
+  if (!u) {
+    if (anMon.size >= 256) return;
+    u = { count: 0, pps: 0, prev: 0 };
+    anMon.set(universe, u);
+  }
+  u.src = rinfo.address; u.count++; u.last = Date.now(); u.status = status; u.data = data;
+}
 
 function addLog(msg) {
   const line = `${new Date().toLocaleTimeString()}  ${msg}`;
@@ -135,15 +205,16 @@ function oscString(buf, off) {
   return [s, (end + 4) & ~3];
 }
 
-function parseOsc(buf) {
+function parseOsc(buf, depth = 0) {
   const msgs = [];
-  if (buf.length < 4) return msgs;
+  if (buf.length < 4 || depth > 8) return msgs;
   let [addr, off] = oscString(buf, 0);
   if (addr === '#bundle') {
     off = 16;
-    while (off + 4 <= buf.length) {
+    while (off + 4 <= buf.length && msgs.length < 256) {
       const size = buf.readInt32BE(off);
-      msgs.push(...parseOsc(buf.subarray(off + 4, off + 4 + size)));
+      if (size <= 0 || off + 4 + size > buf.length) break; // malformed bundle
+      msgs.push(...parseOsc(buf.subarray(off + 4, off + 4 + size), depth + 1));
       off += 4 + size;
     }
     return msgs;
@@ -156,6 +227,9 @@ function parseOsc(buf) {
       if (t === 'i') { args.push(buf.readInt32BE(off)); off += 4; }
       else if (t === 'f') { args.push(buf.readFloatBE(off)); off += 4; }
       else if (t === 's') { let s; [s, off] = oscString(buf, off); args.push(s); }
+      else if (t === 'd') { args.push(buf.readDoubleBE(off)); off += 8; }
+      else if (t === 'h') { args.push(Number(buf.readBigInt64BE(off))); off += 8; }
+      else if (t === 'b') { const n = buf.readInt32BE(off); args.push(`<blob ${n}b>`); off += 4 + ((n + 3) & ~3); }
       else if (t === 'T') args.push(true);
       else if (t === 'F') args.push(false);
       else break;
@@ -181,7 +255,14 @@ function encodeOsc(address, args) {
 }
 
 // ---------- sockets ----------
-let oscIn, controlIn, artnet, server;
+let oscIn, oscOut, controlIn, artnet, artnetOut, server;
+let dmxNet = null;
+let ownIps = new Set();
+function refreshOwnIps() {
+  ownIps = new Set(['127.0.0.1']);
+  for (const addrs of Object.values(os.networkInterfaces())) for (const a of addrs || []) if (a.family === 'IPv4') ownIps.add(a.address);
+}
+let bindRetry;
 
 function sendFeedback() {
   const { feedbackHost, feedbackPort } = config.control;
@@ -214,84 +295,303 @@ function dmxRange(value) {
 }
 
 function handleArtnet(buf, rinfo) {
-  if (buf.length < 18 || buf.toString('latin1', 0, 8) !== 'Art-Net\0') return;
+  if (buf.length < 10 || buf.toString('latin1', 0, 8) !== 'Art-Net\0') return;
   if (rinfo.address === config.artnet.resolumeHost) return; // never loop Resolume's own output back
+  if (ownIps.has(rinfo.address)) return;                   // never re-forward our own packets (loop guard)
+  if (dmxNet && ((ipToInt(rinfo.address) & dmxNet.mask) >>> 0) !== dmxNet.net) return; // not from the DMX network
   const opcode = buf.readUInt16LE(8);
   if (opcode !== 0x5000 && opcode !== 0x5200) return;        // ArtDmx and ArtSync only
 
   if (opcode === 0x5200) {
-    if (allowsLighting()) artnet.send(buf, 6454, config.artnet.resolumeHost);
+    if (allowsLighting()) (artnetOut || artnet).send(buf, 6454, config.artnet.resolumeHost);
     return;
   }
 
+  if (buf.length < 18) return; // ArtDmx header is 18 bytes
   stats.artnet.in++;
   stats.artnet.last = Date.now();
   const universe = buf[14] | (buf[15] << 8);
   const len = Math.min(buf.readUInt16BE(16), buf.length - 18);
   const data = buf.subarray(18, 18 + len);
 
+  const mdata = Buffer.from(data);
   // DMX control channel
   if (universe === config.artnet.controlUniverse) {
     const ch = config.artnet.controlChannel;
     if (ch >= 1 && ch <= len) {
       const range = dmxRange(data[ch - 1]);
+      dmxControl.value = data[ch - 1]; dmxControl.request = range; dmxControl.last = Date.now();
       if (range !== lastControlRange) {
         lastControlRange = range;
         if (range) setOwner(range, 'dmx');
       }
     }
-    if (!config.artnet.passControlUniverse) return;
+    if (!config.artnet.passControlUniverse) return monitorArtnet(universe, rinfo, mdata, 'control');
   }
 
-  lastDmx.set(universe, Buffer.from(data));
+  lastDmx.set(universe, mdata);
 
-  if (!allowsLighting()) { stats.artnet.blocked++; return; }
+  if (!allowsLighting()) { stats.artnet.blocked++; return monitorArtnet(universe, rinfo, mdata, 'blocked'); }
 
   if (gated.has(universe)) {
-    if (gated.get(universe).equals(data)) { stats.artnet.held++; return; }
+    if (gated.get(universe).equals(data)) { stats.artnet.held++; return monitorArtnet(universe, rinfo, mdata, 'held'); }
     gated.delete(universe);
     addLog(`Universe ${universe} released (desk changed)`);
     stateChanged();
   }
 
-  artnet.send(buf, 6454, config.artnet.resolumeHost);
+  (artnetOut || artnet).send(buf, 6454, config.artnet.resolumeHost);
   stats.artnet.fwd++;
+  monitorArtnet(universe, rinfo, mdata, 'fwd');
 }
 
 function closeSockets() {
-  for (const s of [oscIn, controlIn, artnet]) { try { s && s.close(); } catch {} }
-  oscIn = controlIn = artnet = null;
+  clearTimeout(bindRetry);
+  for (const s of [oscIn, oscOut, controlIn, artnet, artnetOut]) { try { s && s.close(); } catch {} }
+  oscIn = oscOut = controlIn = artnet = artnetOut = null;
+}
+
+// ---------- interface/role helpers ----------
+function ipv4Interfaces() {
+  const out = [];
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    for (const a of addrs || []) if (a.family === 'IPv4' && !a.internal) out.push({ name, address: a.address, cidr: a.cidr, netmask: a.netmask });
+  }
+  return out;
+}
+
+const ipToInt = (ip) => ip.split('.').reduce((n, o) => ((n << 8) + Number(o)) >>> 0, 0);
+
+function localIpFor(host) {
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host || '')) return null;
+  const h = ipToInt(host);
+  for (const i of ipv4Interfaces()) {
+    const m = ipToInt(i.netmask);
+    if ((ipToInt(i.address) & m) === (h & m)) return i.address;
+  }
+  return null;
+}
+
+// Which local IP a role (control / osc / dmx) should listen on
+function bindFor(role, fallback = '0.0.0.0') {
+  const n = config.network;
+  const v = (n.vlans || []).find((x) => (x.roles || []).includes(role));
+  if (v) return String(v.address).split('/')[0];
+  if ((n.vlans || []).length && (n.untaggedRoles || []).includes(role)) {
+    const p = ipv4Interfaces().find((i) => i.name === n.parent);
+    if (p) return p.address;
+  }
+  return fallback;
+}
+
+function dmxSubnet() {
+  const v = (config.network.vlans || []).find((x) => (x.roles || []).includes('dmx'));
+  if (!v) return null;
+  const [ip, bits] = String(v.address).split('/');
+  const mask = bits === '0' ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0;
+  return { net: (ipToInt(ip) & mask) >>> 0, mask };
+}
+
+function bindings() {
+  return {
+    control: bindFor('control'),
+    osc: bindFor('osc'),
+    dmx: bindFor('dmx', config.artnet.bindAddress),
+    resolumeOscVia: localIpFor(config.osc.resolumeHost) || 'routed',
+    resolumeArtnetVia: localIpFor(config.artnet.resolumeHost) || 'routed',
+  };
 }
 
 function bindUdp(name, port, address, onMsg) {
   const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-  s.on('message', onMsg);
-  s.on('error', (e) => addLog(`${name} socket error: ${e.message}`));
-  s.bind(port, address, () => addLog(`${name} listening on ${address}:${port}`));
+  if (onMsg) s.on('message', onMsg);
+  s.on('error', (e) => {
+    addLog(`${name} socket error on ${address}:${port}: ${e.message}`);
+    if (e.code === 'EADDRNOTAVAIL') { // VLAN IP not up yet (boot, or network just changed) — retry
+      clearTimeout(bindRetry);
+      bindRetry = setTimeout(() => { addLog('Retrying socket bind'); openSockets(); }, 5000);
+    }
+  });
+  s.bind(port, address, () => { if (port) addLog(`${name} listening on ${address}:${port}`); });
   return s;
 }
 
 function openSockets() {
   closeSockets();
-  oscIn = bindUdp('OSC (Pro7)', config.osc.listenPort, '0.0.0.0', (buf) => {
+  refreshOwnIps();
+  const b = bindings();
+  oscOut = bindUdp('OSC out', 0, '0.0.0.0');
+  oscIn = bindUdp('OSC (Pro7)', config.osc.listenPort, b.osc, (buf, rinfo) => {
+    // /arbiter/... from ProPresenter = a control command (works whoever owns control, unless locked); never sent to Resolume
+    if (buf.length > 9 && buf.toString('latin1', 0, 9) === '/arbiter/') {
+      monitorOsc(buf, rinfo, 'pro7', 'control');
+      try { parseOsc(buf).forEach(handleControlOsc); } catch (e) { addLog(`Bad control OSC: ${e.message}`); }
+      return;
+    }
     stats.osc.in++;
     stats.osc.last = Date.now();
     if (allowsPro7()) {
-      oscIn.send(buf, config.osc.resolumePort, config.osc.resolumeHost);
+      oscOut.send(buf, config.osc.resolumePort, config.osc.resolumeHost);
       stats.osc.fwd++;
-    } else stats.osc.blocked++;
+      monitorOsc(buf, rinfo, 'pro7', 'fwd');
+    } else { stats.osc.blocked++; monitorOsc(buf, rinfo, 'pro7', 'blocked'); }
   });
-  controlIn = bindUdp('OSC control', config.control.oscPort, '0.0.0.0', (buf) => {
+  controlIn = bindUdp('OSC control', config.control.oscPort, b.control, (buf, rinfo) => {
+    monitorOsc(buf, rinfo, 'control', 'control');
     try { parseOsc(buf).forEach(handleControlOsc); } catch (e) { addLog(`Bad control OSC: ${e.message}`); }
   });
-  artnet = bindUdp('Art-Net', 6454, config.artnet.bindAddress, handleArtnet);
+  // With a DMX VLAN: listen on all addresses so broadcast Art-Net arrives, and filter by the DMX subnet.
+  dmxNet = dmxSubnet();
+  artnet = bindUdp('Art-Net in', 6454, dmxNet ? '0.0.0.0' : b.dmx, handleArtnet);
+  lastBindings = JSON.stringify(b);
+  // If Resolume's Art-Net input is on a different local network than the desk, send from that interface
+  const outIp = localIpFor(config.artnet.resolumeHost);
+  if (outIp && outIp !== b.dmx && b.dmx !== '0.0.0.0') artnetOut = bindUdp('Art-Net out', 6454, outIp, () => {});
+}
+
+// 7. If an interface address changes (DHCP, cable pulled, VLAN came up late), re-bind automatically
+let lastBindings = '';
+setInterval(() => {
+  refreshOwnIps();
+  const now = JSON.stringify(bindings());
+  if (lastBindings && now !== lastBindings) { addLog('Network addresses changed — re-binding sockets'); openSockets(); }
+}, 10000);
+
+// ---------- VLANs via NetworkManager (nmcli) ----------
+// Only connections named "arb-vlan<id>" are created/changed/removed — nothing else on the Pi is touched.
+const ROLES = ['control', 'osc', 'dmx'];
+const net_ = { supported: false, pending: null, error: '' };
+const PENDING_PATH = CONFIG_PATH + '.netpending';
+let rollbackTimer;
+
+function nmcli(args) {
+  return new Promise((resolve, reject) =>
+    execFile('nmcli', args, { timeout: 20000 }, (e, out, err) =>
+      e ? reject(new Error((err || e.message).trim())) : resolve(out.trim())));
+}
+nmcli(['--version']).then(() => {
+  net_.supported = process.platform === 'linux';
+  // A network change was never confirmed before a restart/crash — undo it now
+  try {
+    const pend = JSON.parse(fs.readFileSync(PENDING_PATH, 'utf8'));
+    net_.pending = pend;
+    addLog('Unconfirmed network change found after restart — reverting');
+    revertNetwork();
+  } catch {}
+}).catch(() => {});
+
+function validateNetwork(n) {
+  if (!n || typeof n !== 'object') return 'missing network settings';
+  if (!/^[a-zA-Z0-9_-]{1,12}$/.test(n.parent || '')) return 'parent interface name is not valid';
+  if (!Array.isArray(n.vlans)) return 'vlans must be a list';
+  const ids = new Set();
+  for (const v of n.vlans) {
+    if (!Number.isInteger(v.id) || v.id < 1 || v.id > 4094) return `VLAN ID ${v.id} must be 1–4094`;
+    if (ids.has(v.id)) return `VLAN ${v.id} is listed twice`;
+    ids.add(v.id);
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(v.address || '');
+    if (!m || m.slice(1, 5).some((o) => +o > 255) || +m[5] < 1 || +m[5] > 30) return `VLAN ${v.id}: address must look like 2.0.0.50/8`;
+    if (!Array.isArray(v.roles) || v.roles.some((r) => !ROLES.includes(r))) return `VLAN ${v.id}: unknown role`;
+  }
+  for (const r of ROLES) {
+    const n_ = n.vlans.filter((v) => v.roles.includes(r)).length;
+    if (n_ > 1) return `Only one VLAN can have the ${r} role`;
+  }
+  if (!Array.isArray(n.untaggedRoles) || n.untaggedRoles.some((r) => !ROLES.includes(r))) return 'unknown untagged role';
+  return null;
+}
+
+async function applyNetworkToHost(n) {
+  const existing = (await nmcli(['-t', '-f', 'NAME', 'connection', 'show'])).split('\n').filter((x) => x.startsWith('arb-vlan'));
+  const wanted = new Set(n.vlans.map((v) => `arb-vlan${v.id}`));
+  for (const name of existing) if (!wanted.has(name)) await nmcli(['connection', 'delete', name]);
+  for (const v of n.vlans) {
+    const name = `arb-vlan${v.id}`;
+    const props = ['ipv4.method', 'manual', 'ipv4.addresses', v.address, 'ipv4.never-default', 'yes',
+                   'ipv6.method', 'disabled', 'connection.autoconnect', 'yes'];
+    if (existing.includes(name)) {
+      await nmcli(['connection', 'modify', name, 'vlan.parent', n.parent, 'vlan.id', String(v.id), ...props]);
+    } else {
+      await nmcli(['connection', 'add', 'type', 'vlan', 'con-name', name, 'ifname', `${n.parent}.${v.id}`,
+                   'dev', n.parent, 'id', String(v.id), ...props]);
+    }
+    await nmcli(['connection', 'up', name]);
+  }
+}
+
+async function applyNetwork(next) {
+  const err = validateNetwork(next);
+  if (err) return { ok: false, error: err };
+  if (net_.pending) return { ok: false, error: 'Confirm or revert the last network change first' };
+  const previous = JSON.parse(JSON.stringify(config.network));
+  try {
+    if (net_.supported) await applyNetworkToHost(next);
+    else addLog('nmcli not available — network settings saved but not applied to this machine');
+  } catch (e) {
+    net_.error = e.message;
+    addLog(`Network apply failed: ${e.message} — reverting`);
+    try { if (net_.supported) await applyNetworkToHost(previous); } catch {}
+    stateChanged();
+    return { ok: false, error: e.message };
+  }
+  config.network = next;
+  saveConfig();
+  net_.error = '';
+  setTimeout(openSockets, 2000); // give new VLAN addresses a moment to come up
+  if (net_.supported) {
+    const seconds = Number(process.env.ARBITER_ROLLBACK_SECONDS) || 90;
+    net_.pending = { previous, deadline: Date.now() + seconds * 1000 };
+    fs.writeFileSync(PENDING_PATH, JSON.stringify(net_.pending));
+    clearTimeout(rollbackTimer);
+    rollbackTimer = setTimeout(revertNetwork, seconds * 1000);
+    addLog(`Network applied — confirm within ${seconds}s or it reverts`);
+  } else addLog('Network settings saved');
+  stateChanged();
+  return { ok: true };
+}
+
+async function revertNetwork() {
+  if (!net_.pending) return { ok: false, error: 'nothing to revert' };
+  const { previous } = net_.pending;
+  net_.pending = null;
+  try { fs.unlinkSync(PENDING_PATH); } catch {}
+  clearTimeout(rollbackTimer);
+  try { await applyNetworkToHost(previous); } catch (e) { addLog(`Revert error: ${e.message}`); }
+  config.network = previous;
+  saveConfig();
+  setTimeout(openSockets, 2000);
+  addLog('Network change reverted');
+  stateChanged();
+  return { ok: true };
+}
+
+function confirmNetwork() {
+  if (!net_.pending) return { ok: false, error: 'nothing to confirm' };
+  net_.pending = null;
+  try { fs.unlinkSync(PENDING_PATH); } catch {}
+  clearTimeout(rollbackTimer);
+  addLog('Network change confirmed');
+  stateChanged();
+  return { ok: true };
+}
+
+function networkStatus() {
+  const ifs = ipv4Interfaces();
+  return {
+    supported: net_.supported,
+    error: net_.error,
+    pending: net_.pending ? { secondsLeft: Math.max(0, Math.round((net_.pending.deadline - Date.now()) / 1000)) } : null,
+    config: config.network,
+    interfaces: ifs,
+    vlanUp: Object.fromEntries((config.network.vlans || []).map((v) => [v.id, ifs.some((i) => i.address === String(v.address).split('/')[0])])),
+    bindings: bindings(),
+  };
 }
 
 // ---------- web ----------
 const sseClients = new Set();
 
 // ---------- updates from GitHub ----------
-const { execFile } = require('child_process');
 const update = {
   enabled: fs.existsSync(path.join(__dirname, '.git')),
   current: '', latest: '', changes: [], available: false,
@@ -301,7 +601,17 @@ const update = {
 function git(args) {
   return new Promise((resolve, reject) =>
     execFile('git', args, { cwd: __dirname, timeout: 60000 }, (e, out, err) =>
-      e ? reject(new Error((err || e.message).trim().split('\n').pop())) : resolve(out.trim())));
+      e ? reject(new Error(gitError(err || e.message))) : resolve(out.trim())));
+}
+
+function gitError(text) {
+  const lines = String(text).trim().split('\n');
+  const fatal = lines.find((l) => /^(fatal|error):/.test(l));
+  const msg = (fatal || lines[lines.length - 1]).replace(/^(fatal|error):\s*/, '');
+  if (/does not appear to be a git repository|No such remote|'origin'/.test(msg)) return 'no GitHub remote set (git remote add origin …)';
+  if (/Could not resolve host|unable to access/.test(msg)) return 'cannot reach GitHub';
+  if (/Permission denied|Authentication failed|could not read Username/.test(msg)) return 'GitHub sign-in failed (check the deploy key)';
+  return msg;
 }
 
 async function checkUpdate() {
@@ -356,10 +666,12 @@ function scheduleUpdateChecks() {
 function publicState() {
   return {
     update: { ...update },
+    network: networkStatus(),
     owner: config.state.owner,
     locked: config.state.locked,
     waitForChange: config.state.waitForChange,
     heldUniverses: [...gated.keys()],
+    dmxControl: { ...dmxControl, enabled: config.artnet.controlUniverse >= 0 },
     stats,
     log,
   };
@@ -440,6 +752,7 @@ setInterval(() => {
   stats.osc.pps = stats.osc.in - lastCounts.osc;
   stats.artnet.pps = stats.artnet.in - lastCounts.artnet;
   lastCounts = { osc: stats.osc.in, artnet: stats.artnet.in };
+  for (const u of anMon.values()) { u.pps = u.count - u.prev; u.prev = u.count; }
   if (sseClients.size) {
     const payload = `data: ${JSON.stringify(publicState())}\n\n`;
     for (const res of sseClients) res.write(payload);
@@ -449,7 +762,8 @@ setInterval(() => {
 function readBody(req) {
   return new Promise((resolve) => {
     let d = '';
-    req.on('data', (c) => { d += c; if (d.length > 1e5) req.destroy(); });
+    req.on('data', (c) => { d += c; if (d.length > 1e5) { resolve(null); req.destroy(); } });
+    req.on('error', () => resolve(null));
     req.on('end', () => { try { resolve(d ? JSON.parse(d) : {}); } catch { resolve(null); } });
   });
 }
@@ -473,6 +787,17 @@ function startWeb() {
       return fs.createReadStream(path.join(__dirname, 'public', 'index.html')).pipe(res);
     }
     if (p === '/api/state') return json(res, 200, publicState());
+    if (p === '/api/monitor') {
+      const since = Number(url.searchParams.get('oscSince') || 0);
+      const uni = url.searchParams.get('universe');
+      const now = Date.now();
+      const universes = [...anMon.entries()].sort((a, b) => a[0] - b[0]).map(([u, m]) => ({
+        universe: u, net: u >> 8, subnet: (u >> 4) & 15, uni: u & 15,
+        src: m.src, pps: m.pps, status: m.status, age: now - m.last,
+      }));
+      const sel = uni !== null && anMon.has(Number(uni)) ? [...anMon.get(Number(uni)).data] : null;
+      return json(res, 200, { oscSeq, osc: oscMon.filter((m) => m.seq > since), universes, data: sel });
+    }
     if (p === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       res.write(`data: ${JSON.stringify(publicState())}\n\n`);
@@ -490,6 +815,9 @@ function startWeb() {
     if (req.method === 'POST') {
       if (p === '/api/update/check') { await checkUpdate(); return json(res, 200, { ok: true, update }); }
       if (p === '/api/update/install') return json(res, 200, await installUpdate());
+      if (p === '/api/network/confirm') return json(res, 200, confirmNetwork());
+      if (p === '/api/network/revert') return json(res, 200, await revertNetwork());
+      if (p === '/api/monitor/clear') { oscMon.length = 0; anMon.clear(); return json(res, 200, { ok: true }); }
       const body = await readBody(req);
       if (!body) return json(res, 400, { ok: false, error: 'bad json' });
       if (p === '/api/owner') return json(res, 200, setOwner(body.owner, 'http'));
@@ -500,10 +828,14 @@ function startWeb() {
         saveConfig(); stateChanged();
         return json(res, 200, { ok: true });
       }
+      if (p === '/api/network') return json(res, 200, await applyNetwork(body));
       if (p === '/api/config') {
         const oldWebPort = config.web.port;
-        const { state, ...rest } = body;
-        config = deepMerge(config, rest);
+        const { state, network, ...rest } = body;
+        const next = deepMerge(config, rest);
+        const bad = validateConfig(next);
+        if (bad) return json(res, 400, { ok: false, error: bad });
+        config = next;
         saveConfig();
         addLog('Settings saved — sockets restarted');
         openSockets();
@@ -517,6 +849,7 @@ function startWeb() {
 
     json(res, 404, { ok: false, error: 'not found' });
   });
+  server.on('error', (e) => addLog(`Web server error: ${e.message}`));
   server.listen(config.web.port, () => addLog(`Web UI on http://0.0.0.0:${config.web.port}`));
 }
 
@@ -526,5 +859,7 @@ startWeb();
 scheduleUpdateChecks();
 addLog(`Started — owner ${config.state.owner}${config.state.locked ? ' (locked)' : ''}`);
 
+process.on('uncaughtException', (e) => addLog(`Unexpected error (kept running): ${e.stack || e.message}`));
+process.on('unhandledRejection', (e) => addLog(`Unexpected async error (kept running): ${e && (e.stack || e.message)}`));
 process.on('SIGTERM', () => { closeSockets(); process.exit(0); });
 process.on('SIGINT', () => { closeSockets(); process.exit(0); });
