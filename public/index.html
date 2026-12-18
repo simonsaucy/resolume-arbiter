@@ -740,13 +740,20 @@ async function loadConfig() {
 }
 $('cfg').onsubmit = async (e) => {
   e.preventDefault();
-  const body = { artnet: { controlEnabled: $('rcDmxOn').checked, controlUniverse: Number($('rcUni').value), controlChannel: Number($('rcCh').value) } };
+  // Only send fields this person actually changed (compared with what the page loaded),
+  // so two people editing different settings at the same time can't undo each other.
+  const all = { 'artnet.controlEnabled': $('rcDmxOn').checked, 'artnet.controlUniverse': Number($('rcUni').value), 'artnet.controlChannel': Number($('rcCh').value) };
   for (const el of e.target.elements) {
     if (!el.name) continue;
-    const [g, k] = el.name.split('.');
-    body[g] ??= {};
-    body[g][k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value.trim();
+    all[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value.trim();
   }
+  const body = {};
+  for (const [name, v] of Object.entries(all)) {
+    const [g, k] = name.split('.');
+    if (cfgCache && cfgCache[g] && cfgCache[g][k] === v) continue;
+    (body[g] ??= {})[k] = v;
+  }
+  if (!Object.keys(body).length) { $('cfgMsg').textContent = 'Nothing changed'; $('cfgMsg').style.color = ''; return; }
   const r = await post('/api/config', body);
   $('cfgMsg').textContent = r.ok ? 'Saved' : r.error;
   $('cfgMsg').style.color = r.ok ? 'var(--both)' : 'var(--none)';

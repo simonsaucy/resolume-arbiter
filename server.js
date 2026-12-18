@@ -109,7 +109,14 @@ function writeFileDurable(file, text) {
   try { const dfd = fs.openSync(path.dirname(file), 'r'); fs.fsyncSync(dfd); fs.closeSync(dfd); } catch {}
 }
 
+// Saves are batched: a burst of changes becomes one disk write within 200 ms, so the forwarding
+// loop never waits on the disk. Pending changes are flushed on shutdown/restart.
+let saveTimer = null;
 function saveConfig() {
+  if (!saveTimer) saveTimer = setTimeout(flushConfig, 200);
+}
+function flushConfig() {
+  clearTimeout(saveTimer); saveTimer = null;
   // Write-then-rename is atomic, so config.json is always either the old or the new version.
   // The .bak copy is a second safety net in case the SD/NVMe filesystem itself gets damaged.
   const text = JSON.stringify(config, null, 2);
@@ -763,7 +770,7 @@ async function installUpdate() {
     fs.writeFileSync(UPDATE_GUARD, JSON.stringify({ from, attempts: 0 }));
     addLog(`Updated to ${await git(['rev-parse', '--short', 'HEAD'])} — restarting`);
     stateChanged();
-    setTimeout(() => process.exit(0), 500); // systemd (Restart=always) brings it back on the new code
+    setTimeout(() => { if (saveTimer) flushConfig(); process.exit(0); }, 500); // systemd (Restart=always) brings it back on the new code
     return { ok: true };
   } catch (e) {
     // Only undo what this install did — never touch anything else in the folder
@@ -816,12 +823,25 @@ function publicState() {
   };
 }
 
-function stateChanged() {
-  const payload = `data: ${JSON.stringify(publicState())}\n\n`;
-  for (const res of sseClients) res.write(payload);
-  sendFeedback();
-  tcpBroadcast();
+function sseSend(payload) {
+  for (const res of sseClients) {
+    if (res.writableLength > 1 << 20) { sseClients.delete(res); res.destroy(); continue; } // browser stopped reading
+    res.write(payload);
+  }
 }
+
+function stateChanged() {
+  if (stateQueued) return;
+  stateQueued = true;
+  setImmediate(() => { // a burst of changes in one moment = one update to every client
+    stateQueued = false;
+    sseSend(`data: ${JSON.stringify(publicState())}\n\n`);
+    sendFeedback();
+    tcpBroadcast();
+  });
+}
+let stateQueued = false;
+
 
 // ---------- TCP control/feedback (Q-SYS, Companion) ----------
 // Commands (one per line, CR/LF): OWNER PRO7|LIGHTING|BOTH|NONE, LOCK 0|1, LOCK TOGGLE, WAIT 0|1, STATE, PING
@@ -839,7 +859,10 @@ function tcpStateLines() {
 
 function tcpBroadcast() {
   const lines = tcpStateLines();
-  for (const s of tcpClients) s.write(lines);
+  for (const s of tcpClients) {
+    if (s.writableLength > 65536) { addLog(`TCP client ${s.remoteAddress} stopped reading — disconnected`); s.destroy(); continue; }
+    s.write(lines);
+  }
 }
 
 function handleTcpLine(sock, line) {
@@ -906,10 +929,7 @@ setInterval(() => {
   }
   for (const [u, m] of anMon) if (now - m.last > 300000) anMon.delete(u);
   if (releasedHeld) stateChanged();
-  if (sseClients.size) {
-    const payload = `data: ${JSON.stringify(publicState())}\n\n`;
-    for (const res of sseClients) res.write(payload);
-  }
+  if (sseClients.size) sseSend(`data: ${JSON.stringify(publicState())}\n\n`);
 }, 1000);
 
 function readBody(req) {
@@ -1025,5 +1045,5 @@ addLog(`Started — owner ${config.state.owner}${config.state.locked ? ' (locked
 
 process.on('uncaughtException', (e) => addLog(`Unexpected error (kept running): ${e.stack || e.message}`));
 process.on('unhandledRejection', (e) => addLog(`Unexpected async error (kept running): ${e && (e.stack || e.message)}`));
-process.on('SIGTERM', () => { closeSockets(); process.exit(0); });
-process.on('SIGINT', () => { closeSockets(); process.exit(0); });
+process.on('SIGTERM', () => { if (saveTimer) flushConfig(); closeSockets(); process.exit(0); });
+process.on('SIGINT', () => { if (saveTimer) flushConfig(); closeSockets(); process.exit(0); });
