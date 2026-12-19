@@ -421,7 +421,7 @@
       <div id="nvmeStatus" style="font-size:14px"></div>
       <div class="row" style="margin-top:12px">
         <button class="btn primary" id="nvmeGo">Move to NVMe</button>
-        <button class="btn" id="nvmeRestart" style="display:none">Restart now</button>
+        <button class="btn warn" id="nvmeRestart" style="display:none">Restart now</button>
       </div>
       <div class="joblog" id="nvmeLog" style="display:none"></div>
     </section>
@@ -880,7 +880,7 @@ async function loadSystem() {
 
   // nudge on the Control page
   const todo = [];
-  if (s.bootFrom === 'sd' && s.nvme) todo.push('move to the NVMe drive');
+  if (s.bootFrom === 'sd' && s.nvme) todo.push(job && job.ok ? 'restart to finish moving to the NVMe drive' : 'move to the NVMe drive');
   if (s.github.enabled && !s.github.remote) todo.push('connect GitHub for updates');
   $('setupNudge').style.display = todo.length ? '' : 'none';
   $('setupNudgeText').textContent = todo.length ? `Still to do: ${todo.join(' and ')}.` : '';

@@ -33,7 +33,15 @@ Receive (on connect and on every change): `OWNER x`, `LOCKED 0|1`, `WAIT 0|1`, `
 When Lighting gets control back, each universe is held until the desk actually changes it,
 so the desk's old look doesn't snap onto the wall at handoff. Turn off in the web UI if not wanted.
 
-## Install on the Pi
+## Install with no SSH, monitor or keyboard (recommended)
+1. Flash **Raspberry Pi OS Lite (64-bit)** to a microSD card with Raspberry Pi Imager. In OS customisation set a
+   hostname (e.g. `arbiter`), username and password.
+2. Leave the card in the Mac and double-click `setup/Prepare card.command`. (First time: right-click → Open.)
+3. Put the card in the Pi, connect Ethernet + power, wait ~5 minutes (it installs itself; needs internet).
+4. Open `http://arbiter.local:8080` → **Setup** tab: Move to NVMe, connect GitHub, done.
+   If it never comes up, put the card back in the Mac and read `arbiter/install-log.txt` on it.
+
+## Install on the Pi (manual, over SSH)
 1. Set up the Art-Net VLAN interface (nmcli, see chat).
 2. `sudo git clone https://github.com/<you>/resolume-arbiter.git /opt/resolume-arbiter`
    then `cd /opt/resolume-arbiter && sudo ./install.sh`.
