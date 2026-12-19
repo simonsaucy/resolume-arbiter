@@ -743,6 +743,7 @@ function runStreaming(cmd, args) {
 
 async function moveToNvme() {
   if (sys_.job && sys_.job.running) return { ok: false, error: 'Something is already running' };
+  if (sys_.job && sys_.job.kind === 'nvme' && sys_.job.ok) return { ok: false, error: 'Already copied — press Restart to start from the NVMe drive' };
   const info = await systemInfo();
   if (info.bootFrom === 'nvme') return { ok: false, error: 'Already running from the NVMe drive' };
   if (!info.nvme) return { ok: false, error: "No NVMe drive found. Check it's seated in the HAT and the ribbon cable is in." };
@@ -1153,7 +1154,11 @@ function startWeb() {
 
     json(res, 404, { ok: false, error: 'not found' });
   });
-  server.on('error', (e) => addLog(`Web server error: ${e.message}`));
+  server.on('error', (e) => {
+    addLog(`Web server error: ${e.message}`);
+    // Without the web page nobody can see or fix anything — exit so systemd restarts us and tries again
+    if (e.code === 'EADDRINUSE' || e.code === 'EACCES') { if (saveTimer) flushConfig(); setTimeout(() => process.exit(1), 200); }
+  });
   server.listen(config.web.port, () => addLog(`Web UI on http://0.0.0.0:${config.web.port}`));
 }
 

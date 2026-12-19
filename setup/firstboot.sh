@@ -11,7 +11,7 @@ echo "=== Resolume Arbiter install — $(date) ==="
 if [ -f "$SRC/INSTALLED" ]; then echo "Already installed — nothing to do."; exit 0; fi
 
 # 1. Wait for the network (DHCP + internet), up to 10 minutes
-for i in $(seq 1 120); do
+for i in $(seq 1 "${ARBITER_NET_TRIES:-120}"); do
   if getent hosts deb.debian.org >/dev/null 2>&1; then echo "Network is up."; break; fi
   echo "Waiting for the network… ($i)"; sleep 5
 done
