@@ -43,6 +43,7 @@ class ArbiterInstance extends InstanceBase {
     this.socket.on('status_change', (status, message) => {
       this.updateStatus(status, message)
       this.setVariableValues({ connected: status === InstanceStatus.Ok ? 'yes' : 'no' })
+      if (status !== InstanceStatus.Ok) this.goOffline()
     })
     this.socket.on('error', (err) => this.log('debug', `Socket: ${err.message}`))
     this.socket.on('connect', () => this.send('STATE'))
@@ -55,6 +56,14 @@ class ArbiterInstance extends InstanceBase {
         if (line) this.handleLine(line)
       }
     })
+  }
+
+  // Lost the arbiter: don't keep showing a state we can no longer confirm
+  goOffline() {
+    if (this.state.owner === '' && !this.state.locked) return
+    this.state = { owner: '', locked: false, wait: false, held: 0 }
+    this.setVariableValues({ owner: 'OFFLINE', owner_label: 'OFFLINE', locked: '?', wait_for_change: '?', held_universes: '?' })
+    this.checkFeedbacks('owner_is', 'locked', 'held')
   }
 
   send(cmd) {

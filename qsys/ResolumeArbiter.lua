@@ -50,6 +50,9 @@ ArbiterSock.EventHandler = function(sock, evt, err)
     end
   else -- Reconnect, Closed, Error, Timeout
     Controls.Connected.Boolean = false
+    -- don't keep showing an owner we can no longer confirm
+    for _, ctl in pairs(OWNER_BUTTONS) do Controls[ctl].Boolean = false end
+    Controls.OwnerText.String = "OFFLINE"
     if err then print("Arbiter socket: " .. tostring(err)) end
   end
 end
