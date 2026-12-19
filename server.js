@@ -698,6 +698,123 @@ function networkStatus() {
   };
 }
 
+// ---------- Setup page: this Pi, Move to NVMe, GitHub, power ----------
+const NVME_DEV = process.env.ARBITER_NVME_DEV || '/dev/nvme0n1';
+const sys_ = { job: null }; // { kind, running, ok, log: [], startedAt }
+
+function run(cmd, args, opts = {}) {
+  return new Promise((resolve) => execFile(cmd, args, { timeout: opts.timeout || 30000, env: GIT_ENV, maxBuffer: 4 << 20 },
+    (e, out, err) => resolve({ ok: !e, out: String(out || '').trim(), err: String(err || (e && e.message) || '').trim() })));
+}
+
+async function systemInfo() {
+  const root = (await run('findmnt', ['-n', '-o', 'SOURCE', '/'])).out;
+  const bootFrom = /nvme/.test(root) ? 'nvme' : /mmcblk/.test(root) ? 'sd' : /sd[a-z]/.test(root) ? 'usb' : 'unknown';
+  let nvme = null;
+  if (fs.existsSync(NVME_DEV)) {
+    const name = path.basename(NVME_DEV);
+    const read = (f) => { try { return fs.readFileSync(`/sys/block/${name}/${f}`, 'utf8').trim(); } catch { return ''; } };
+    nvme = { dev: NVME_DEV, sizeGB: Math.round((Number(read('size')) * 512) / 1e9) || null, model: read('device/model') || 'NVMe drive' };
+  }
+  const remote = update.enabled ? (await git(['remote', 'get-url', 'origin']).catch(() => '')) : '';
+  const keyPath = path.join(os.homedir(), '.ssh', 'id_ed25519.pub');
+  let pubkey = ''; try { pubkey = fs.readFileSync(keyPath, 'utf8').trim(); } catch {}
+  let model = ''; try { model = fs.readFileSync('/proc/device-tree/model', 'utf8').replace(/\0/g, '').trim(); } catch {}
+  return {
+    hostname: os.hostname(), model, uptimeSec: Math.round(os.uptime()),
+    ips: ipv4Interfaces().map((i) => ({ name: i.name, address: i.address })),
+    bootFrom, rootDev: root, nvme,
+    rpiClone: !!(await run('sh', ['-c', 'command -v rpi-clone'])).out,
+    github: { remote, pubkey, enabled: update.enabled },
+    job: sys_.job && { kind: sys_.job.kind, running: sys_.job.running, ok: sys_.job.ok, log: sys_.job.log.slice(-200) },
+  };
+}
+
+function jobLog(line) { sys_.job.log.push(...String(line).split('\n').filter(Boolean)); if (sys_.job.log.length > 2000) sys_.job.log.splice(0, 1000); }
+
+function runStreaming(cmd, args) {
+  return new Promise((resolve) => {
+    const p = require('child_process').spawn(cmd, args, { env: GIT_ENV });
+    p.stdout.on('data', (d) => jobLog(d)); p.stderr.on('data', (d) => jobLog(d));
+    p.on('error', (e) => { jobLog(e.message); resolve(1); });
+    p.on('close', (code) => resolve(code));
+  });
+}
+
+async function moveToNvme() {
+  if (sys_.job && sys_.job.running) return { ok: false, error: 'Something is already running' };
+  const info = await systemInfo();
+  if (info.bootFrom === 'nvme') return { ok: false, error: 'Already running from the NVMe drive' };
+  if (!info.nvme) return { ok: false, error: "No NVMe drive found. Check it's seated in the HAT and the ribbon cable is in." };
+  if (info.bootFrom !== 'sd') return { ok: false, error: `This only moves a microSD install (running from ${info.rootDev || 'unknown'})` };
+  sys_.job = { kind: 'nvme', running: true, ok: null, log: [], startedAt: Date.now() };
+  addLog('Move to NVMe started');
+  (async () => {
+    try {
+      if (!info.rpiClone) {
+        jobLog('Downloading rpi-clone…');
+        if ((await runStreaming('git', ['clone', '-q', 'https://github.com/geerlingguy/rpi-clone.git', '/opt/rpi-clone'])) !== 0 ||
+            (await runStreaming('cp', ['/opt/rpi-clone/rpi-clone', '/opt/rpi-clone/rpi-clone-setup', '/usr/local/sbin/'])) !== 0) {
+          throw new Error('Could not download rpi-clone — the Pi needs internet for this step.');
+        }
+      }
+      jobLog(`Copying this system to ${NVME_DEV} (this takes a few minutes)…`);
+      const code = await runStreaming('rpi-clone', ['-U', path.basename(NVME_DEV)]);
+      if (code !== 0) throw new Error(`rpi-clone stopped with an error (code ${code}). Nothing was changed on the microSD card.`);
+      jobLog('Copy finished. Setting the Pi to boot from NVMe first (microSD stays as a fallback)…');
+      const cur = await run('rpi-eeprom-config', []);
+      if (!cur.ok) throw new Error(`Could not read the boot settings: ${cur.err}`);
+      const lines = cur.out.split('\n').filter((l) => !/^\s*BOOT_ORDER\s*=/.test(l));
+      lines.push('BOOT_ORDER=0xf416'); // NVMe, then microSD, then USB, then retry
+      const tmp = path.join(os.tmpdir(), 'arbiter-eeprom.conf');
+      fs.writeFileSync(tmp, lines.join('\n') + '\n');
+      const ap = await run('rpi-eeprom-config', ['--apply', tmp], { timeout: 60000 });
+      jobLog(ap.out); if (ap.err) jobLog(ap.err);
+      if (!ap.ok) throw new Error('Could not change the boot order. The copy is done; you can set it later.');
+      sys_.job.ok = true;
+      jobLog('Done. Press Restart — the Pi will come back up from the NVMe drive. Leave the microSD card in until you see "Running from NVMe".');
+      addLog('Move to NVMe finished — restart to boot from NVMe');
+    } catch (e) {
+      sys_.job.ok = false; jobLog(`✗ ${e.message}`); addLog(`Move to NVMe failed: ${e.message}`);
+    }
+    sys_.job.running = false;
+    stateChanged();
+  })();
+  return { ok: true };
+}
+
+async function ensureKey() {
+  const dir = path.join(os.homedir(), '.ssh');
+  const key = path.join(dir, 'id_ed25519');
+  if (!fs.existsSync(key)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const r = await run('ssh-keygen', ['-t', 'ed25519', '-N', '', '-C', `resolume-arbiter@${os.hostname()}`, '-f', key]);
+    if (!r.ok) return { ok: false, error: `Could not create a key: ${r.err}` };
+  }
+  return { ok: true, pubkey: fs.readFileSync(key + '.pub', 'utf8').trim() };
+}
+
+async function connectGithub(url) {
+  url = String(url || '').trim();
+  if (!/^(git@[\w.-]+:[\w.\/-]+|https:\/\/[\w.-]+\/[\w.\/-]+|ssh:\/\/[\w@.:\/-]+|\/[\w.\/-]+)$/.test(url)) {
+    return { ok: false, error: 'That doesn\'t look like a repo address. Use the SSH address from GitHub, e.g. git@github.com:you/resolume-arbiter.git' };
+  }
+  if (!update.enabled) return { ok: false, error: 'This copy wasn\'t installed from git, so it can\'t take updates.' };
+  if (/^git@|^ssh:/.test(url)) { const k = await ensureKey(); if (!k.ok) return k; }
+  const has = await git(['remote', 'get-url', 'origin']).then(() => true, () => false);
+  await git(['remote', has ? 'set-url' : 'add', 'origin', url]);
+  try {
+    await git(['ls-remote', '--heads', 'origin']);
+  } catch (e) {
+    return { ok: false, error: /Permission denied|publickey/.test(e.message) || /sign-in/.test(e.message)
+      ? "GitHub refused the Pi's key. Add the key above as a Deploy key on the repo, then try again."
+      : `Couldn't reach the repo: ${e.message}` };
+  }
+  addLog(`Updates now come from ${url}`);
+  checkUpdate();
+  return { ok: true };
+}
+
 // ---------- web ----------
 const sseClients = new Set();
 
@@ -708,9 +825,10 @@ const update = {
   checkedAt: 0, error: '', installing: false,
 };
 
+const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15' };
 function git(args) {
   return new Promise((resolve, reject) =>
-    execFile('git', args, { cwd: __dirname, timeout: 60000 }, (e, out, err) =>
+    execFile('git', args, { cwd: __dirname, timeout: 60000, env: GIT_ENV }, (e, out, err) =>
       e ? reject(new Error(gitError(err || e.message))) : resolve(out.trim())));
 }
 
@@ -989,6 +1107,16 @@ function startWeb() {
     if (req.method === 'POST') {
       if (p === '/api/update/check') { await checkUpdate(); return json(res, 200, { ok: true, update }); }
       if (p === '/api/update/install') return json(res, 200, await installUpdate());
+      if (p === '/api/system/nvme') return json(res, 200, await moveToNvme());
+      if (p === '/api/system/key') return json(res, 200, await ensureKey());
+      if (p === '/api/system/reboot' || p === '/api/system/shutdown') {
+        const off = p.endsWith('shutdown');
+        addLog(off ? 'Shutting down (from the dashboard)' : 'Restarting the Pi (from the dashboard)');
+        if (saveTimer) flushConfig();
+        json(res, 200, { ok: true });
+        setTimeout(() => execFile('systemctl', [off ? 'poweroff' : 'reboot'], () => {}), 800);
+        return;
+      }
       if (p === '/api/network/confirm') return json(res, 200, confirmNetwork());
       if (p === '/api/network/revert') return json(res, 200, await revertNetwork());
       if (p === '/api/monitor/clear') { oscMon.length = 0; anMon.clear(); return json(res, 200, { ok: true }); }
@@ -1003,6 +1131,7 @@ function startWeb() {
         return json(res, 200, { ok: true });
       }
       if (p === '/api/network') return json(res, 200, await applyNetwork(body));
+      if (p === '/api/system/github') return json(res, 200, await connectGithub(body.url));
       if (p === '/api/config') {
         const oldWebPort = config.web.port;
         const { state, network, ...rest } = body;
@@ -1020,6 +1149,7 @@ function startWeb() {
       }
     }
     if (p === '/api/config') return json(res, 200, config);
+    if (p === '/api/system') return json(res, 200, await systemInfo());
 
     json(res, 404, { ok: false, error: 'not found' });
   });

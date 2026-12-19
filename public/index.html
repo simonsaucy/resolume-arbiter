@@ -116,6 +116,14 @@
   pre { margin:0; max-height:220px; overflow:auto; font:12px ui-monospace, monospace; color:var(--dim); white-space:pre-wrap; }
   details summary { cursor:pointer; color:var(--dim); font-size:13px; }
   .banner { border-color:var(--pro7); }
+  .kv { display:grid; grid-template-columns:160px 1fr; gap:6px 12px; font-size:14px; }
+  .kv div:nth-child(odd) { color:var(--dim); }
+  .kv div:nth-child(even) { font-family:ui-monospace, monospace; font-size:13px; overflow-wrap:anywhere; }
+  .stepnum { display:inline-flex; width:22px; height:22px; border-radius:50%; background:#222; color:var(--text); font-size:12px; font-weight:600; align-items:center; justify-content:center; margin-right:8px; flex:none; }
+  .keybox { width:100%; min-height:62px; resize:none; background:#000; border:1px solid var(--line); border-radius:8px; color:var(--text); font:12px ui-monospace, monospace; padding:9px 10px; }
+  .joblog { background:#000; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:220px; overflow:auto; font:12px ui-monospace, monospace; color:var(--dim); white-space:pre-wrap; margin-top:10px; }
+  .good { color:var(--both); } .bad { color:var(--none); }
+  @media (max-width:760px) { .kv { grid-template-columns:1fr; } }
   body.offline main { opacity:.35; pointer-events:none; filter:grayscale(1); }
   #offline { display:none; position:sticky; top:56px; z-index:6; margin:12px auto 0; max-width:1040px; padding:12px 18px; border-radius:12px; background:#3d1414; color:#ffb4b4; font-weight:600; text-align:center; }
   body.offline #offline { display:block; }
@@ -141,6 +149,7 @@
     <button data-page="monitor">Monitor</button>
     <button data-page="network">Network</button>
     <button data-page="settings">Settings</button>
+    <button data-page="setup">Setup</button>
   </nav>
   <div class="row" style="gap:8px;font-size:13px;white-space:nowrap"><button class="updBadge" id="updBadge">Update ready</button><span class="dot" id="conn"></span><span id="connText">Connecting…</span></div>
 </header>
@@ -159,6 +168,10 @@
 
   <!-- ================= CONTROL ================= -->
   <div class="page" id="page-control">
+    <section class="card banner" id="setupNudge" style="display:none">
+      <div class="row"><div style="flex:1"><h2 style="margin:0;font-size:15px">Finish setting up this Pi</h2><div class="hint" id="setupNudgeText" style="margin:2px 0 0"></div></div>
+      <button class="btn warn" id="setupNudgeBtn">Open Setup</button></div>
+    </section>
     <section class="card banner" id="updCard" style="display:none">
       <h2 style="color:var(--pro7)">Update ready</h2>
       <p class="sub" id="updInfo"></p>
@@ -395,6 +408,51 @@
     </section>
   </div>
 
+  <!-- ================= SETUP ================= -->
+  <div class="page" id="page-setup" style="display:none">
+    <section class="card">
+      <h2>This Pi</h2>
+      <div class="kv" id="sysInfo" style="margin-top:10px"><div>Loading…</div><div></div></div>
+    </section>
+
+    <section class="card" id="nvmeCard">
+      <h2>Run from the NVMe drive</h2>
+      <p class="sub">Copies everything from the microSD card to the NVMe drive and makes the Pi start from it. The microSD card isn't changed, so it's a fallback if anything goes wrong.</p>
+      <div id="nvmeStatus" style="font-size:14px"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" id="nvmeGo">Move to NVMe</button>
+        <button class="btn" id="nvmeRestart" style="display:none">Restart now</button>
+      </div>
+      <div class="joblog" id="nvmeLog" style="display:none"></div>
+    </section>
+
+    <section class="card">
+      <h2>Updates from GitHub</h2>
+      <p class="sub">Connect this Pi to your repo once, and pushes show up as "Update ready" on the dashboard.</p>
+      <div style="display:grid;gap:14px">
+        <div>
+          <div class="row" style="font-size:14px;margin-bottom:8px"><span class="stepnum">1</span>Copy this Pi's key</div>
+          <textarea class="keybox" id="ghKey" readonly placeholder="Press Create key"></textarea>
+          <div class="row" style="margin-top:8px"><button class="btn sm" id="ghKeyBtn">Create key</button><button class="btn sm" id="ghCopy">Copy</button><span class="hint" id="ghCopyMsg" style="margin:0"></span></div>
+        </div>
+        <div>
+          <div class="row" style="font-size:14px"><span class="stepnum">2</span>On GitHub: your repo → Settings → Deploy keys → Add deploy key. Paste it, leave "Allow write access" off.</div>
+        </div>
+        <div>
+          <div class="row" style="font-size:14px;margin-bottom:8px"><span class="stepnum">3</span>Paste the repo's SSH address (green Code button → SSH)</div>
+          <div class="row"><input id="ghUrl" placeholder="git@github.com:you/resolume-arbiter.git" style="flex:1;min-width:220px"><button class="btn primary" id="ghConnect">Connect</button></div>
+          <div id="ghMsg" style="font-size:13px;margin-top:8px"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Power</h2>
+      <p class="sub">Shut down before unplugging, so nothing on the drive gets damaged.</p>
+      <div class="row"><button class="btn" id="sysReboot">Restart Pi</button><button class="btn danger" id="sysOff">Shut down</button></div>
+    </section>
+  </div>
+
   <div class="hint" style="text-align:center;padding:20px 0">
     <span id="ver">Version –</span> · <a href="#" id="updCheck" style="color:var(--dim)">Check for updates</a>
   </div>
@@ -419,6 +477,7 @@ function showPage(p) {
   document.querySelectorAll('.page').forEach((el) => { el.style.display = el.id === `page-${p}` ? '' : 'none'; });
   if (p === 'network') loadNetworkForm();
   if (p === 'settings') loadConfig();
+  if (p === 'setup') loadSystem();
   history.replaceState(null, '', `#${p}`);
 }
 document.querySelectorAll('nav button').forEach((b) => b.onclick = () => showPage(b.dataset.page));
@@ -782,11 +841,95 @@ $('cfg').onsubmit = async (e) => {
   if (r.ok) loadConfig();
 };
 
+// ---------- setup ----------
+let sysInfo = null, sysTimer = null;
+const fmtUp = (s) => s > 86400 ? `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h` : s > 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.floor(s / 60)} min`;
+const WHERE = { sd: 'microSD card', nvme: 'NVMe drive', usb: 'USB drive', unknown: 'unknown' };
+
+async function loadSystem() {
+  try { sysInfo = await (await fetch('/api/system')).json(); } catch { return; }
+  const s = sysInfo;
+  $('sysInfo').innerHTML = [
+    ['Name', `${esc(s.hostname)}.local`], ['Model', esc(s.model || 'Raspberry Pi')],
+    ['IP address', esc(s.ips.map((i) => `${i.address} (${i.name})`).join(', ') || 'none')],
+    ['Running from', `<span class="${s.bootFrom === 'nvme' ? 'good' : ''}">${WHERE[s.bootFrom]}</span>`],
+    ['Up for', fmtUp(s.uptimeSec)],
+  ].map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join('');
+
+  // NVMe card
+  const job = s.job && s.job.kind === 'nvme' ? s.job : null;
+  let msg = '', canGo = false;
+  if (s.bootFrom === 'nvme') msg = '<span class="good">✓ Running from the NVMe drive.</span> You can take the microSD card out (shut down first) and keep it as a spare.';
+  else if (!s.nvme) msg = "No NVMe drive found. Check it's seated in the HAT and the ribbon cable is in.";
+  else if (s.bootFrom !== 'sd') msg = `Running from ${WHERE[s.bootFrom]} — this button only moves a microSD install.`;
+  else { msg = `Found ${esc(s.nvme.model)}${s.nvme.sizeGB ? ` (${s.nvme.sizeGB} GB)` : ''}. Takes a few minutes. <b>Anything already on the NVMe drive will be erased.</b>`; canGo = true; }
+  if (job && job.running) msg = 'Copying… keep the Pi powered on.';
+  if (job && job.ok === true) msg = '<span class="good">✓ Copy finished.</span> Restart to start from the NVMe drive.';
+  if (job && job.ok === false) msg = '<span class="bad">✗ That didn\'t work — see the log below.</span> Nothing on the microSD card was changed.';
+  $('nvmeStatus').innerHTML = msg;
+  $('nvmeGo').style.display = canGo && !(job && (job.running || job.ok)) ? '' : 'none';
+  $('nvmeRestart').style.display = job && job.ok ? '' : 'none';
+  $('nvmeLog').style.display = job ? '' : 'none';
+  if (job) { const el = $('nvmeLog'); const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 20; el.textContent = job.log.join('\n'); if (atEnd) el.scrollTop = el.scrollHeight; }
+
+  // GitHub card
+  if (s.github.pubkey) { $('ghKey').value = s.github.pubkey; $('ghKeyBtn').style.display = 'none'; }
+  if (s.github.remote && document.activeElement !== $('ghUrl') && !$('ghUrl').value) $('ghUrl').value = s.github.remote;
+  if (!s.github.enabled) $('ghMsg').innerHTML = "<span class='bad'>This copy wasn't installed from git, so it can't take updates.</span>";
+  else if (s.github.remote && !$('ghMsg').textContent) $('ghMsg').innerHTML = `<span class="good">✓ Connected to ${esc(s.github.remote)}</span>`;
+
+  // nudge on the Control page
+  const todo = [];
+  if (s.bootFrom === 'sd' && s.nvme) todo.push('move to the NVMe drive');
+  if (s.github.enabled && !s.github.remote) todo.push('connect GitHub for updates');
+  $('setupNudge').style.display = todo.length ? '' : 'none';
+  $('setupNudgeText').textContent = todo.length ? `Still to do: ${todo.join(' and ')}.` : '';
+
+  clearTimeout(sysTimer);
+  if ((job && job.running) || page === 'setup') sysTimer = setTimeout(loadSystem, job && job.running ? 1000 : 5000);
+}
+
+$('setupNudgeBtn').onclick = () => showPage('setup');
+$('nvmeGo').onclick = async () => {
+  if (!confirm('Copy this system to the NVMe drive? Anything already on the NVMe drive will be erased. Takes a few minutes; keep the Pi powered on.')) return;
+  const r = await post('/api/system/nvme');
+  if (!r.ok) alert(r.error);
+  loadSystem();
+};
+const powerAction = async (kind) => {
+  const off = kind === 'shutdown';
+  if (!confirm(off ? 'Shut down the Pi? Control stops until it is powered on again (unplug and replug power).' : 'Restart the Pi? Control drops for about a minute. Not during a service.')) return;
+  await post(`/api/system/${kind}`);
+};
+$('nvmeRestart').onclick = () => powerAction('reboot');
+$('sysReboot').onclick = () => powerAction('reboot');
+$('sysOff').onclick = () => powerAction('shutdown');
+$('ghKeyBtn').onclick = async () => {
+  const r = await post('/api/system/key');
+  if (r.ok) { $('ghKey').value = r.pubkey; $('ghKeyBtn').style.display = 'none'; } else $('ghMsg').innerHTML = `<span class="bad">${esc(r.error)}</span>`;
+};
+$('ghCopy').onclick = async () => {
+  const t = $('ghKey');
+  if (!t.value) { const r = await post('/api/system/key'); if (r.ok) t.value = r.pubkey; }
+  t.select();
+  let ok = false;
+  try { await navigator.clipboard.writeText(t.value); ok = true; } catch { try { ok = document.execCommand('copy'); } catch {} }
+  $('ghCopyMsg').textContent = ok ? 'Copied' : 'Selected — press ⌘C';
+  setTimeout(() => { $('ghCopyMsg').textContent = ''; }, 3000);
+};
+$('ghConnect').onclick = async () => {
+  $('ghMsg').textContent = 'Connecting…';
+  const r = await post('/api/system/github', { url: $('ghUrl').value });
+  $('ghMsg').innerHTML = r.ok ? '<span class="good">✓ Connected. The Pi will check for updates now.</span>' : `<span class="bad">${esc(r.error)}</span>`;
+  loadSystem();
+};
+
 loadConfig();
 connect();
 pollMonitor();
+loadSystem();
 const start = location.hash.slice(1);
-if (['control', 'monitor', 'network', 'settings'].includes(start)) setTimeout(() => showPage(start), 300);
+if (['control', 'monitor', 'network', 'settings', 'setup'].includes(start)) setTimeout(() => showPage(start), 300);
 </script>
 </body>
 </html>
