@@ -18,7 +18,9 @@
   .dot { width:9px; height:9px; border-radius:50%; background:#444; display:inline-block; flex:none; }
   .dot.ok { background:var(--both); } .dot.bad { background:var(--none); } .dot.warn { background:var(--pro7); }
   main { max-width:1040px; margin:0 auto; padding:20px; }
-  .page { display:grid; gap:16px; }
+  .page { display:grid; grid-template-columns:minmax(0, 1fr); gap:16px; }
+  .card { min-width:0; }
+  .scroll, .xscroll { overflow-x:auto; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
   .card > h2 { font-size:15px; margin:0 0 4px; font-weight:600; }
   .card > .sub { color:var(--dim); font-size:13px; margin:0 0 14px; }
@@ -87,13 +89,22 @@
   .seg { display:inline-flex; background:#0b0b0b; border:1px solid var(--line); border-radius:9px; padding:2px; }
   .seg button { background:none; border:none; color:var(--dim); font-size:13px; padding:5px 12px; border-radius:7px; cursor:pointer; }
   .seg button.on { background:#262626; color:var(--text); }
-  .utsum { font-size:14px; margin-top:12px; }
-  .utsum b { font-family:ui-monospace, monospace; }
-  .utlist { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:6px; margin-top:10px; max-height:420px; overflow:auto; }
-  .ut { position:relative; display:flex; justify-content:space-between; gap:8px; padding:7px 10px 9px; background:#0b0b0b; border:1px solid var(--line); border-radius:8px; font:12.5px ui-monospace, monospace; overflow:hidden; }
-  .ut .n { color:var(--dim); } .ut .v { color:var(--text); } .ut .p { color:var(--both); min-width:38px; text-align:right; }
-  .ut::after { content:''; position:absolute; left:0; bottom:0; height:2px; width:var(--p); background:var(--both); }
-  .ut.chg { border-color:var(--both); }
+  /* Art-Net text view — same look as the Resolume Art-Net monitor (Cueline) */
+  .ut-sum { font-size:12.5px; color:#8e8e93; margin:12px 0 8px; line-height:1.5; }
+  .ut-sum b { color:#f5f5f7; font-weight:600; }
+  .ut-sum .mono { font-family:"Geist Mono", "SF Mono", ui-monospace, monospace; color:#30d158; }
+  .ut-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(122px, 1fr)); gap:4px; max-height:460px; overflow:auto; }
+  .ut-row {
+    display:flex; align-items:baseline; gap:6px; min-width:0;
+    padding:5px 8px; border-radius:6px; font-family:"Geist Mono", "SF Mono", ui-monospace, monospace; font-size:11.5px;
+    background:linear-gradient(to right, rgba(48,209,88,0.20) var(--p), #1c1c1e var(--p));
+    transition:box-shadow .3s;
+  }
+  .ut-row .n { color:#636366; }
+  .ut-row .v { color:#f5f5f7; font-weight:500; margin-left:auto; }
+  .ut-row .p { color:#8e8e93; width:34px; text-align:right; }
+  .ut-row.chg { box-shadow:inset 0 0 0 1px #30d158; }
+  .ut-row.chg .n { color:#30d158; }
   .updBadge { display:none; background:var(--pro7); color:#000; border:none; border-radius:20px; padding:4px 11px; font-size:12.5px; font-weight:600; cursor:pointer; white-space:nowrap; }
   .legend { display:flex; gap:12px; flex-wrap:wrap; font-size:12px; color:var(--dim); margin-top:10px; align-items:center; }
   .vl td { padding:6px 4px; } .vl input { padding:7px 8px; }
@@ -219,7 +230,7 @@
     <section class="card">
       <div class="row" style="margin-bottom:10px">
         <div style="flex:1"><h2 style="margin:0;font-size:15px">OSC messages</h2><div class="hint" style="margin:2px 0 0">Everything arriving from ProPresenter and other OSC senders, newest first.</div></div>
-        <input id="oscFilter" placeholder="Filter by address" style="width:190px">
+        <input id="oscFilter" placeholder="Filter by address" style="width:190px;max-width:100%">
         <button class="btn sm" id="oscPause">Pause</button>
         <button class="btn sm ghost" id="monClear">Clear</button>
       </div>
@@ -246,7 +257,7 @@
       <div class="legend"><span class="tag t-fwd">sent on</span> passed to Resolume <span class="tag t-blocked">blocked</span> lighting not in control <span class="tag t-held">held</span> waiting for the desk to change <span class="tag t-control">control</span> the control-channel universe</div>
       <div class="hint" id="dmxTitle" style="margin-top:14px"></div>
       <div class="dmx" id="dmx" style="display:none"></div>
-      <div id="dmxText" style="display:none"><div class="utsum" id="utSum"></div><div class="utlist" id="utList"></div></div>
+      <div id="dmxText" style="display:none"><div class="ut-sum" id="utSum"></div><div class="ut-list" id="utList"></div></div>
     </section>
   </div>
 
@@ -258,10 +269,10 @@
       <div class="fields" style="grid-template-columns:200px">
         <label class="f">Network port on the Pi<input id="nParent" placeholder="eth0"></label>
       </div>
-      <table class="vl" style="margin-top:14px">
+      <div class="xscroll"><table class="vl" style="margin-top:14px;min-width:560px">
         <thead><tr><th style="width:100px">VLAN ID</th><th>Name</th><th style="width:200px">Pi's IP on this VLAN</th><th style="width:90px">Status</th><th style="width:40px"></th></tr></thead>
         <tbody id="vlRows"></tbody>
-      </table>
+      </table></div>
       <div class="row" style="margin-top:10px"><button class="btn sm" id="vlAdd">+ Add VLAN</button></div>
       <div class="hint">IP format: address/prefix, e.g. <code>2.0.0.50/8</code> or <code>10.10.20.5/24</code>.</div>
     </section>
@@ -563,10 +574,10 @@ function renderText() {
     const v = tv.vals[i]; if (!v) continue;
     active++;
     const chg = now - tv.changedAt[i] < 1200 ? ' chg' : '';
-    rows += `<div class="ut${chg}" style="--p:${pct(v)}%"><span class="n">CH ${String(i + 1).padStart(3, '0')}</span><span class="v">${v}</span><span class="p">${pct(v)}%</span></div>`;
+    rows += `<div class="ut-row${chg}" style="--p:${pct(v)}%"><span class="n">CH ${String(i + 1).padStart(3, '0')}</span><span class="v">${v}</span><span class="p">${pct(v)}%</span></div>`;
   }
   let sum = active ? `<b>${active}</b> channel${active === 1 ? '' : 's'} up.` : 'All 512 channels at <b>0</b>.';
-  if (tv.lastChg) { const c = tv.lastChg; sum += ` Last change: <b>ch ${c.ch}</b> ${c.from} → <b>${c.to}</b> (${pct(c.to)}%)`; }
+  if (tv.lastChg) { const c = tv.lastChg; sum += ` Last change: <span class="mono">ch ${c.ch}</span> ${c.from} &rarr; <b>${c.to}</b> (${pct(c.to)}%)`; }
   $('utSum').innerHTML = sum;
   $('utList').innerHTML = rows;
 }
