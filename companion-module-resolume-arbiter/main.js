@@ -2,9 +2,9 @@ const { InstanceBase, runEntrypoint, InstanceStatus, TCPHelper, combineRgb } = r
 
 const OWNERS = [
   { id: 'PRO7', label: 'ProPresenter', short: 'PRO7', color: combineRgb(255, 214, 10) },
-  { id: 'LIGHTING', label: 'Lighting', short: 'LIGHTS', color: combineRgb(90, 200, 250) },
+  { id: 'LIGHTING', label: 'Lighting', short: 'LX', color: combineRgb(90, 200, 250) },
   { id: 'BOTH', label: 'Both', short: 'BOTH', color: combineRgb(48, 209, 88) },
-  { id: 'NONE', label: 'Nobody', short: 'NOBODY', color: combineRgb(255, 69, 58) },
+  { id: 'NONE', label: 'Nobody', short: 'NONE', color: combineRgb(255, 69, 58) },
 ]
 const RED = combineRgb(255, 69, 58)
 const LIVE = combineRgb(220, 0, 0)   // tally red for whoever has control
@@ -50,7 +50,7 @@ class ArbiterInstance extends InstanceBase {
     this.socket.on('status_change', (status, message) => {
       this.updateStatus(status, message)
       this.online = status === InstanceStatus.Ok
-      this.setVariableValues({ connected: this.online ? 'yes' : 'no' })
+      this.setVariableValues({ connected: this.online ? 'ONLINE' : 'OFFLINE' })
       this.checkFeedbacks('offline')
       if (status !== InstanceStatus.Ok) this.goOffline()
     })
@@ -71,7 +71,7 @@ class ArbiterInstance extends InstanceBase {
   goOffline() {
     if (this.state.owner === '' && !this.state.locked) return
     this.state = { owner: '', locked: false, wait: false, held: 0 }
-    this.setVariableValues({ owner: 'OFFLINE', owner_label: 'OFFLINE', locked: '?', wait_for_change: '?', held_universes: '?' })
+    this.setVariableValues({ owner: 'OFFLINE', owner_label: 'OFFLINE', locked: '—', wait_for_change: '—', held_universes: '—' })
     this.checkFeedbacks('owner_is', 'locked', 'held', 'wait_on')
   }
 
@@ -88,12 +88,12 @@ class ArbiterInstance extends InstanceBase {
     else if (key === 'HELD') this.state.held = Number(val) || 0
     else if (key === 'ERR') { this.log('warn', `Arbiter: ${line.slice(4)}`); return }
     else return
-    const label = OWNERS.find((o) => o.id === this.state.owner)?.label ?? this.state.owner
+    const label = OWNERS.find((o) => o.id === this.state.owner)?.short ?? String(this.state.owner).toUpperCase()
     this.setVariableValues({
       owner: this.state.owner,
       owner_label: label,
-      locked: this.state.locked ? 'LOCKED' : 'unlocked',
-      wait_for_change: this.state.wait ? 'on' : 'off',
+      locked: this.state.locked ? 'LOCKED' : 'OPEN',
+      wait_for_change: this.state.wait ? 'ON' : 'OFF',
       held_universes: String(this.state.held),
     })
     this.checkFeedbacks('owner_is', 'locked', 'held', 'wait_on')
@@ -178,38 +178,39 @@ class ArbiterInstance extends InstanceBase {
     ])
 
     const v = (id) => `$(${this.label}:${id})`
-    const off = { feedbackId: 'offline', options: {}, style: { bgcolor: GREY, color: combineRgb(142, 142, 147) } }
-    const btn = (category, name, text, down, feedbacks, size = '14') => ({
+    const GREYTXT = combineRgb(142, 142, 147)
+    const off = (text) => ({ feedbackId: 'offline', options: {}, style: { bgcolor: GREY, color: GREYTXT, ...(text ? { text } : {}) } })
+    const btn = (category, name, text, size, down, feedbacks, offText) => ({
       type: 'button', category, name,
-      style: { text, size, color: WHITE, bgcolor: DARK },
+      style: { text, size, color: WHITE, bgcolor: DARK, alignment: 'center:center' },
       steps: [{ down, up: [] }],
-      feedbacks: [...feedbacks, off],
+      feedbacks: [...feedbacks, off(offText)],
     })
+    const live = (id) => ({ feedbackId: 'owner_is', options: { owner: id }, style: { bgcolor: LIVE, color: WHITE } })
     const presets = {}
     for (const o of OWNERS) {
-      presets[`owner_${o.id}`] = btn('Owner', `${o.label} has control`, o.short,
-        [{ actionId: 'set_owner', options: { owner: o.id } }],
-        [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: LIVE, color: WHITE } }], '18')
+      presets[`owner_${o.id}`] = btn('Owner', `${o.label} has control`, o.short, '24',
+        [{ actionId: 'set_owner', options: { owner: o.id } }], [live(o.id)])
     }
     for (const o of OWNERS) {
-      presets[`ownerlock_${o.id}`] = btn('Owner + lock', `${o.label} and lock`, `${o.short}\n🔒`,
-        [{ actionId: 'owner_and_lock', options: { owner: o.id } }],
-        [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: LIVE, color: WHITE } }])
+      presets[`ownerlock_${o.id}`] = btn('Owner + lock', `${o.label} and lock`, `${o.short}\nLOCK`, '18',
+        [{ actionId: 'owner_and_lock', options: { owner: o.id } }], [live(o.id)])
     }
-    presets.lock_toggle = btn('Lock', 'Lock toggle', `LOCK\n${v('locked')}`,
-      [{ actionId: 'lock', options: { mode: 'TOGGLE' } }], [{ feedbackId: 'locked', options: {}, style: { bgcolor: RED, color: WHITE } }])
-    presets.lock_on = btn('Lock', 'Lock', 'LOCK', [{ actionId: 'lock', options: { mode: '1' } }],
+    presets.lock_toggle = btn('Lock', 'Lock toggle', 'LOCK', '24',
+      [{ actionId: 'lock', options: { mode: 'TOGGLE' } }],
+      [{ feedbackId: 'locked', options: {}, style: { bgcolor: RED, color: WHITE, text: 'LOCKED', size: '18' } }])
+    presets.lock_on = btn('Lock', 'Lock', 'LOCK', '24', [{ actionId: 'lock', options: { mode: '1' } }],
       [{ feedbackId: 'locked', options: {}, style: { bgcolor: RED, color: WHITE } }])
-    presets.lock_off = btn('Lock', 'Unlock', 'UNLOCK', [{ actionId: 'lock', options: { mode: '0' } }], [])
-    presets.wait_toggle = btn('Wait for desk', 'Wait for desk change toggle', `WAIT\n${v('wait_for_change')}`,
+    presets.lock_off = btn('Lock', 'Unlock', 'UNLOCK', '18', [{ actionId: 'lock', options: { mode: '0' } }], [])
+    presets.wait_toggle = btn('Wait for desk', 'Wait for desk change toggle', 'DESK\nWAIT', '18',
       [{ actionId: 'wait_for_change', options: { mode: 'TOGGLE' } }],
-      [{ feedbackId: 'wait_on', options: {}, style: { bgcolor: AMBER, color: BLACK } }])
-    presets.held = btn('Wait for desk', 'Universes held', `HELD\n${v('held_universes')}`, [],
+      [{ feedbackId: 'wait_on', options: {}, style: { bgcolor: AMBER, color: BLACK, text: 'DESK\nWAIT ON' } }])
+    presets.held = btn('Wait for desk', 'Universes held', `HELD\n${v('held_universes')}`, '18', [],
       [{ feedbackId: 'held', options: {}, style: { bgcolor: AMBER, color: BLACK } }])
-    presets.status = btn('Status', 'Who has control', `VIDEO\n${v('owner_label')}`, [],
+    presets.status = btn('Status', 'Who has control', `VIDEO\n${v('owner_label')}`, '18', [],
       [...OWNERS.map((o) => ({ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } })),
-       { feedbackId: 'locked', options: {}, style: { text: `VIDEO\n${v('owner_label')}\n🔒` } }])
-    presets.connection = btn('Status', 'Arbiter connection', `ARBITER\n${v('connected')}`, [], [])
+       { feedbackId: 'locked', options: {}, style: { text: `VIDEO\n${v('owner_label')}\nLOCKED`, size: '14' } }], 'VIDEO\nOFFLINE')
+    presets.connection = btn('Status', 'Arbiter connection', 'ARB\nONLINE', '18', [], [], 'ARB\nOFFLINE')
     presets.connection.style.bgcolor = combineRgb(20, 80, 40)
     this.setPresetDefinitions(presets)
   }
