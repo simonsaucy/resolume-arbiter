@@ -758,7 +758,7 @@ async function systemInfo() {
   let pubkey = ''; try { pubkey = fs.readFileSync(keyPath, 'utf8').trim(); } catch {}
   let model = ''; try { model = fs.readFileSync('/proc/device-tree/model', 'utf8').replace(/\0/g, '').trim(); } catch {}
   return {
-    hostname: os.hostname(), model, uptimeSec: Math.round(os.uptime()),
+    hostname: sys_.hostname || os.hostname(), model, uptimeSec: Math.round(os.uptime()),
     ips: ipv4Interfaces().map((i) => ({ name: i.name, address: i.address })),
     bootFrom, rootDev: root, nvme,
     rpiClone: !!(await run('sh', ['-c', 'command -v rpi-clone'])).out,
@@ -833,6 +833,40 @@ async function ensureKey() {
     if (!r.ok) return { ok: false, error: `Could not create a key: ${r.err}` };
   }
   return { ok: true, pubkey: fs.readFileSync(key + '.pub', 'utf8').trim() };
+}
+
+// ---------- Setup page: rename the Pi ----------
+const ETC = process.env.ARBITER_ETC || '/etc';
+async function setHostname(name) {
+  name = String(name || '').trim().toLowerCase();
+  if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) {
+    return { ok: false, error: 'Use letters, numbers and dashes only (no spaces), up to 63 characters, not starting or ending with a dash.' };
+  }
+  const old = sys_.hostname || os.hostname();
+  if (name === old) return { ok: true, name, note: 'That is already its name' };
+  const r = await run('hostnamectl', ['set-hostname', name]);
+  if (!r.ok) {
+    // No systemd-hostnamed: set it directly.
+    try { fs.writeFileSync(path.join(ETC, 'hostname'), name + '\n'); } catch (e) { return { ok: false, error: `Couldn't set the name: ${r.err || e.message}` }; }
+    await run('hostname', [name]);
+  }
+  // Keep sudo and local lookups working with the new name.
+  try {
+    const hostsFile = path.join(ETC, 'hosts');
+    let hosts = fs.readFileSync(hostsFile, 'utf8');
+    if (/^127\.0\.1\.1\s.*$/m.test(hosts)) hosts = hosts.replace(/^127\.0\.1\.1\s.*$/m, `127.0.1.1\t${name}`);
+    else hosts = hosts.replace(/\n?$/, `\n127.0.1.1\t${name}\n`);
+    fs.writeFileSync(hostsFile, hosts);
+  } catch (e) { addLog(`Renamed, but couldn't update ${ETC}/hosts: ${e.message}`); }
+  // Raspberry Pi OS sets up with cloud-init, which can put the old name back on the next boot unless told not to.
+  try {
+    const cloudDir = path.join(ETC, 'cloud', 'cloud.cfg.d');
+    if (fs.existsSync(cloudDir)) fs.writeFileSync(path.join(cloudDir, '99-resolume-arbiter-hostname.cfg'), '# Set by Resolume Arbiter so a name changed on the Setup page sticks\npreserve_hostname: true\n');
+  } catch (e) { addLog(`Renamed, but couldn't tell cloud-init to keep the name: ${e.message}`); }
+  await run('systemctl', ['restart', 'avahi-daemon']); // announce name.local right away
+  sys_.hostname = name;
+  addLog(`Renamed this Pi: ${old} → ${name} (now ${name}.local)`);
+  return { ok: true, name };
 }
 
 async function disconnectGithub() {
@@ -1198,6 +1232,7 @@ function startWeb() {
       }
       if (p === '/api/network') return json(res, 200, await applyNetwork(body));
       if (p === '/api/system/github') return json(res, 200, await connectGithub(body.url));
+      if (p === '/api/system/hostname') return json(res, 200, await setHostname(body.name));
       if (p === '/api/config') {
         const oldWebPort = config.web.port;
         const { state, network, ...rest } = body;

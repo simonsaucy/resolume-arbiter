@@ -223,6 +223,7 @@
   .kv { display:grid; grid-template-columns:150px 1fr; gap:8px 12px; font-size:13.5px; }
   .kv div:nth-child(odd) { color:var(--dim); }
   .kv div:nth-child(even) { font:12.5px var(--mono); overflow-wrap:anywhere; }
+  .rename { margin-top:16px; padding-top:16px; border-top:0.5px solid var(--line); max-width:420px; }
   .stepnum { display:inline-flex; width:20px; height:20px; border-radius:50%; background:var(--card2); color:var(--text); font:600 11px var(--mono); align-items:center; justify-content:center; margin-right:8px; flex:none; }
   .keybox { min-height:58px; resize:none; font-size:11.5px; }
   .joblog { background:var(--bg); border-radius:var(--r-md); padding:10px 12px; max-height:220px; overflow:auto; font:12px/1.5 var(--mono); color:var(--dim); white-space:pre-wrap; margin-top:10px; }
@@ -549,6 +550,10 @@
     <section class="card">
       <h2>This Pi</h2>
       <div class="kv" id="sysInfo" style="margin-top:10px"><div>Loading…</div><div></div></div>
+      <div class="rename">
+        <label class="f">Rename this Pi<span class="rc-fill"><input id="hostName" placeholder="arbiter" spellcheck="false" autocapitalize="off"><button type="button" class="btn" id="hostGo">Rename</button></span></label>
+        <div class="hint" id="hostMsg">Letters, numbers and dashes. You can then open it at <code>name.local:8080</code> as well as by IP.</div>
+      </div>
     </section>
 
     <section class="card" id="nvmeCard">
@@ -1064,6 +1069,20 @@ $('cfg').onsubmit = async (e) => {
 let sysInfo = null, sysTimer = null;
 const fmtUp = (s) => s > 86400 ? `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h` : s > 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.floor(s / 60)} min`;
 const WHERE = { sd: 'microSD card', nvme: 'NVMe drive', usb: 'USB drive', unknown: 'unknown' };
+
+$('hostGo').onclick = async () => {
+  const name = $('hostName').value.trim().toLowerCase();
+  if (!name) return;
+  $('hostGo').disabled = true;
+  const r = await post('/api/system/hostname', { name });
+  $('hostGo').disabled = false;
+  if (!r.ok) { $('hostMsg').innerHTML = `<span class="bad">${esc(r.error || 'Rename failed')}</span>`; return; }
+  const url = `http://${r.name}.local:${location.port || 80}`;
+  $('hostMsg').innerHTML = r.note ? esc(r.note) : `<span class="good">✓ Renamed.</span> It's now <a href="${url}">${esc(url)}</a>. The IP still works too.`;
+  $('hostName').value = '';
+  loadSystem();
+};
+$('hostName').onkeydown = (e) => { if (e.key === 'Enter') $('hostGo').click(); };
 
 async function loadSystem() {
   try { sysInfo = await (await fetch('/api/system')).json(); } catch { return; }
