@@ -63,9 +63,11 @@ so the desk's old look doesn't snap onto the wall at handoff. Turn off in the we
 5. Logs: `journalctl -u resolume-arbiter -f`
 
 ## Companion module
-Copy `companion-module-resolume-arbiter` into your Companion developer modules folder
-(Settings → Developer modules path), run `npm install` inside it, restart Companion,
-add "Resolume Arbiter", set IP + port 7200. Presets: Owner buttons, Lock, Current owner.
+Download `resolume-arbiter-x.y.z.tgz` from this repo's **Releases**, then in Companion (v4+):
+**Modules → Import module package** → pick the file. Add it under **Connections** (search "Resolume Arbiter"),
+set Host to the Pi's IP and Port to 7200.
+
+To rebuild the package: `cd companion-module-resolume-arbiter && npm install && npm run package`.
 
 ## Updates
 Push to `main` on GitHub. The Pi checks every 5 minutes (setting `update.checkMinutes` in config.json),
