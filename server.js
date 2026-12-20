@@ -739,7 +739,7 @@ async function systemInfo() {
     ips: ipv4Interfaces().map((i) => ({ name: i.name, address: i.address })),
     bootFrom, rootDev: root, nvme,
     rpiClone: !!(await run('sh', ['-c', 'command -v rpi-clone'])).out,
-    github: { remote, pubkey, enabled: update.enabled },
+    github: { remote, pubkey, enabled: update.enabled, verified: !!remote && update.checkedAt > 0 && !update.error, error: update.error },
     job: sys_.job && { kind: sys_.job.kind, running: sys_.job.running, ok: sys_.job.ok, log: sys_.job.log.slice(-200) },
   };
 }
@@ -819,11 +819,13 @@ async function connectGithub(url) {
   }
   if (!update.enabled) return { ok: false, error: 'This copy wasn\'t installed from git, so it can\'t take updates.' };
   if (/^git@|^ssh:/.test(url)) { const k = await ensureKey(); if (!k.ok) return k; }
-  const has = await git(['remote', 'get-url', 'origin']).then(() => true, () => false);
-  await git(['remote', has ? 'set-url' : 'add', 'origin', url]);
+  const previous = await git(['remote', 'get-url', 'origin']).catch(() => '');
+  await git(['remote', previous ? 'set-url' : 'add', 'origin', url]);
   try {
     await git(['ls-remote', '--heads', 'origin']);
   } catch (e) {
+    // put back whatever worked before, so a failed attempt never looks connected
+    await (previous ? git(['remote', 'set-url', 'origin', previous]) : git(['remote', 'remove', 'origin'])).catch(() => {});
     if (/^https:/.test(url) && /sign-in/.test(e.message)) return { ok: false, error: 'That repo needs a sign-in. Use its SSH address instead (green Code button → SSH, starts with git@github.com:) and add the key above as a Deploy key.' };
     return { ok: false, error: /Permission denied|publickey/.test(e.message) || /sign-in/.test(e.message)
       ? "GitHub refused the Pi's key. Add the key above as a Deploy key on the repo, then try again."

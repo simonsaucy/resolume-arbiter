@@ -876,7 +876,10 @@ async function loadSystem() {
   if (s.github.pubkey) { $('ghKey').value = s.github.pubkey; $('ghKeyBtn').style.display = 'none'; }
   if (s.github.remote && document.activeElement !== $('ghUrl') && !$('ghUrl').value) $('ghUrl').value = s.github.remote;
   if (!s.github.enabled) $('ghMsg').innerHTML = "<span class='bad'>This copy wasn't installed from git, so it can't take updates.</span>";
-  else if (s.github.remote && !$('ghMsg').textContent) $('ghMsg').innerHTML = `<span class="good">✓ Connected to ${esc(s.github.remote)}</span>`;
+  else if (s.github.remote && !$('ghMsg').dataset.fresh) {
+    $('ghMsg').innerHTML = s.github.verified ? `<span class="good">✓ Connected to ${esc(s.github.remote)}</span>`
+      : `<span class="bad">Set to ${esc(s.github.remote)}, but the last check failed${s.github.error ? `: ${esc(s.github.error)}` : ''}.</span>`;
+  }
 
   // nudge on the Control page
   const todo = [];
@@ -921,6 +924,7 @@ $('ghConnect').onclick = async () => {
   $('ghMsg').textContent = 'Connecting…';
   const r = await post('/api/system/github', { url: $('ghUrl').value });
   $('ghMsg').innerHTML = r.ok ? '<span class="good">✓ Connected. The Pi will check for updates now.</span>' : `<span class="bad">${esc(r.error)}</span>`;
+  $('ghMsg').dataset.fresh = '1'; setTimeout(() => { delete $('ghMsg').dataset.fresh; }, 8000);
   loadSystem();
 };
 
