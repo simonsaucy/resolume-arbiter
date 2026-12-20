@@ -7,6 +7,7 @@ const OWNERS = [
   { id: 'NONE', label: 'Nobody', short: 'NOBODY', color: combineRgb(255, 69, 58) },
 ]
 const RED = combineRgb(255, 69, 58)
+const LIVE = combineRgb(220, 0, 0)   // tally red for whoever has control
 const AMBER = combineRgb(255, 159, 10)
 const GREY = combineRgb(58, 58, 60)
 const DARK = combineRgb(28, 28, 30)
@@ -133,7 +134,7 @@ class ArbiterInstance extends InstanceBase {
       owner_is: {
         type: 'boolean',
         name: 'Owner is…',
-        defaultStyle: { bgcolor: OWNERS[0].color, color: BLACK },
+        defaultStyle: { bgcolor: LIVE, color: WHITE },
         options: [{ type: 'dropdown', id: 'owner', label: 'Owner', default: 'PRO7', choices: ownerChoices }],
         callback: (fb) => this.state.owner === fb.options.owner,
       },
@@ -188,12 +189,12 @@ class ArbiterInstance extends InstanceBase {
     for (const o of OWNERS) {
       presets[`owner_${o.id}`] = btn('Owner', `${o.label} has control`, o.short,
         [{ actionId: 'set_owner', options: { owner: o.id } }],
-        [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } }], '18')
+        [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: LIVE, color: WHITE } }], '18')
     }
     for (const o of OWNERS) {
       presets[`ownerlock_${o.id}`] = btn('Owner + lock', `${o.label} and lock`, `${o.short}\n🔒`,
         [{ actionId: 'owner_and_lock', options: { owner: o.id } }],
-        [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } }])
+        [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: LIVE, color: WHITE } }])
     }
     presets.lock_toggle = btn('Lock', 'Lock toggle', `LOCK\n${v('locked')}`,
       [{ actionId: 'lock', options: { mode: 'TOGGLE' } }], [{ feedbackId: 'locked', options: {}, style: { bgcolor: RED, color: WHITE } }])
