@@ -8,7 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const CONFIG_PATH = process.env.ARBITER_CONFIG || path.join(__dirname, 'config.json');
 
@@ -63,6 +63,9 @@ const DEFAULTS = {
     parent: 'eth0',                    // physical port carrying the tagged VLANs
     untaggedRoles: ['control', 'osc'], // what the native/untagged network is used for
     vlans: [],                         // [{ id: 20, name: 'Lighting', address: '2.0.0.50/8', roles: ['dmx'] }]
+  },
+  monitor: {
+    watch: false,              // also capture Art-Net passing this port (needs switch port mirroring)
   },
   update: {
     branch: 'main',
@@ -158,6 +161,7 @@ function validateConfig(c) {
   if (c.control.tcpPort === c.web.port) return 'TCP control port and web port must be different';
   if (ports.includes(6454)) return 'Port 6454 is reserved for Art-Net';
   if (!/^[\w./-]{1,100}$/.test(c.update.branch || '')) return 'Update branch name is not valid';
+  if (typeof c.monitor.watch !== 'boolean') return 'Watch mode must be on or off';
   if (!(Number(c.update.checkMinutes) >= 0) || Number(c.update.checkMinutes) > 1440) return 'Update check minutes must be 0–1440 (0 = off, 1440 = once a day)';
   return null;
 }
@@ -226,6 +230,143 @@ function monitorArtnet(universe, rinfo, data, status) {
   u.src = rinfo.address; u.count++; u.last = Date.now(); u.status = status; u.data = data;
   (u.sources ||= new Map()).set(rinfo.address, u.last);
   if (u.sources.size > 8) u.sources.delete(u.sources.keys().next().value);
+}
+
+// ---------- Art-Net devices (ArtPoll scan) ----------
+const artDevices = new Map(); // ip -> { ip, name, longName, mac, outputs: [], inputs: [], last }
+function recordPollReply(buf, from) {
+  const ip = `${buf[10]}.${buf[11]}.${buf[12]}.${buf[13]}`;
+  const str = (a, n) => buf.toString('latin1', a, a + n).replace(/\0.*$/s, '').trim();
+  const net = buf[18] & 0x7f, sub = buf[19] & 0x0f;
+  const nPorts = Math.min(4, buf.readUInt16BE(172));
+  const outputs = [], inputs = [];
+  for (let i = 0; i < nPorts; i++) {
+    const t = buf[174 + i];
+    if (t & 0x80) outputs.push((net << 8) | (sub << 4) | (buf[190 + i] & 0x0f));
+    if (t & 0x40) inputs.push((net << 8) | (sub << 4) | (buf[186 + i] & 0x0f));
+  }
+  const mac = [...buf.subarray(201, 207)].map((b) => b.toString(16).padStart(2, '0')).join(':');
+  const key = `${ip}|${buf[200] || 0}`; // one node can answer once per port group (BindIndex)
+  const prev = artDevices.get(key);
+  if (!prev && artDevices.size >= 256) return;
+  artDevices.set(key, { ip: ip === '0.0.0.0' ? from : ip, name: str(26, 18), longName: str(44, 64), mac: mac === '00:00:00:00:00:00' ? '' : mac, outputs, inputs, last: Date.now() });
+}
+
+function broadcastAddrs() {
+  // Every network the Pi is on (lighting and control), so devices anywhere answer.
+  const out = new Set();
+  for (const i of ipv4Interfaces()) {
+    if (!i.cidr) continue;
+    const [a, bits] = i.cidr.split('/');
+    const ipn = a.split('.').reduce((x, o) => (x << 8) + Number(o), 0) >>> 0;
+    const mask = bits === '0' ? 0 : (~0 << (32 - Number(bits))) >>> 0;
+    const b = (ipn | (~mask >>> 0)) >>> 0;
+    out.add([24, 16, 8, 0].map((s) => (b >>> s) & 255).join('.'));
+  }
+  if (!out.size) out.add('255.255.255.255');
+  return [...out];
+}
+
+function scanArtnet() {
+  if (!artnet) return { ok: false, error: 'Art-Net port is not open' };
+  const poll = Buffer.alloc(14);
+  poll.write('Art-Net\0', 0, 'latin1'); poll.writeUInt16LE(0x2000, 8); poll[10] = 0; poll[11] = 14; poll[12] = 0; poll[13] = 0;
+  try { artnet.setBroadcast(true); } catch {}
+  const to = broadcastAddrs();
+  for (const a of to) artnet.send(poll, 6454, a, () => {});
+  addLog(`Art-Net scan sent to ${to.join(', ')}`);
+  return { ok: true, to };
+}
+
+// ---------- Watch mode: capture Art-Net passing this port (switch port mirroring) ----------
+const watchMon = new Map(); // "src>dst|universe" -> { src, dst, universe, count, pps, prev, last, data }
+const watch_ = { running: false, error: '', packets: 0, proc: null, timer: null, installing: false };
+function watchPacket(src, dst, payload) {
+  if (payload.length < 10 || payload.toString('latin1', 0, 8) !== 'Art-Net\0') return;
+  if (ownIps.has(src) || ownIps.has(dst)) return; // to/from the Pi itself: already in the main table
+  const op = payload.readUInt16LE(8);
+  if (op === 0x2100 && payload.length >= 207) return recordPollReply(payload, src);
+  if (op !== 0x5000 || payload.length < 18) return;
+  watch_.packets++;
+  const universe = payload[14] | (payload[15] << 8);
+  const len = Math.min(payload.readUInt16BE(16), payload.length - 18, 512);
+  const key = `${src}>${dst}|${universe}`;
+  let w = watchMon.get(key);
+  if (!w) { if (watchMon.size >= 512) return; w = { src, dst, universe, count: 0, pps: 0, prev: 0 }; watchMon.set(key, w); }
+  w.count++; w.last = Date.now(); w.data = Buffer.from(payload.subarray(18, 18 + len));
+}
+
+// Minimal pcap stream reader (tcpdump -w -): Ethernet with optional 802.1Q tags, or Linux cooked capture.
+function pcapReader(onPacket) {
+  let buf = Buffer.alloc(0), le = true, link = 1, gotHeader = false;
+  return (chunk) => {
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+    if (!gotHeader) {
+      if (buf.length < 24) return;
+      const magic = buf.readUInt32LE(0);
+      le = magic === 0xa1b2c3d4 || magic === 0xa1b23c4d;
+      link = le ? buf.readUInt32LE(20) : buf.readUInt32BE(20);
+      buf = buf.subarray(24); gotHeader = true;
+    }
+    while (buf.length >= 16) {
+      const incl = le ? buf.readUInt32LE(8) : buf.readUInt32BE(8);
+      if (incl > 262144) { buf = Buffer.alloc(0); return; } // corrupt stream: drop it
+      if (buf.length < 16 + incl) break;
+      const f = buf.subarray(16, 16 + incl);
+      buf = buf.subarray(16 + incl);
+      try {
+        let off, type;
+        if (link === 113) { off = 16; type = f.readUInt16BE(14); }
+        else { off = 14; type = f.readUInt16BE(12); while ((type === 0x8100 || type === 0x88a8) && f.length >= off + 4) { type = f.readUInt16BE(off + 2); off += 4; } }
+        if (type !== 0x0800 || f.length < off + 28) continue;
+        const ihl = (f[off] & 15) * 4;
+        if (f[off + 9] !== 17) continue;
+        const src = `${f[off + 12]}.${f[off + 13]}.${f[off + 14]}.${f[off + 15]}`;
+        const dst = `${f[off + 16]}.${f[off + 17]}.${f[off + 18]}.${f[off + 19]}`;
+        const u = off + ihl;
+        onPacket(src, dst, f.subarray(u + 8, Math.min(f.length, u + f.readUInt16BE(u + 4))));
+      } catch {}
+    }
+  };
+}
+
+async function startWatch() {
+  stopWatch();
+  if (!config.monitor.watch) return;
+  let have = await run('which', ['tcpdump']);
+  if (!have.ok) {
+    watch_.installing = true; watch_.error = ''; stateChanged();
+    addLog('Watch mode: installing the capture tool (tcpdump)…');
+    const r = await run('apt-get', ['install', '-y', 'tcpdump'], { timeout: 300000 });
+    watch_.installing = false;
+    have = await run('which', ['tcpdump']);
+    if (!have.ok) { watch_.error = `Couldn't install tcpdump: ${(r.err || '').split('\n').pop()}`; addLog(`Watch mode: ${watch_.error}`); stateChanged(); return; }
+  }
+  if (!config.monitor.watch) return;
+  const iface = config.network.parent || 'eth0';
+  const p = spawn('tcpdump', ['-i', iface, '-n', '-U', '-s', '600', '-w', '-', 'udp port 6454 or (vlan and udp port 6454)'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  watch_.proc = p; watch_.running = true; watch_.error = ''; stateChanged();
+  addLog(`Watch mode on: capturing Art-Net passing ${iface}`);
+  const feed = pcapReader(watchPacket);
+  p.stdout.on('data', feed);
+  let errText = '';
+  p.stderr.on('data', (d) => { errText = (errText + d).slice(-400); });
+  p.on('error', (e) => { errText = e.message; });
+  p.on('close', () => {
+    if (watch_.proc !== p) return;
+    watch_.proc = null; watch_.running = false;
+    if (config.monitor.watch) {
+      watch_.error = (errText.trim().split('\n').filter((l) => !/listening on|packets (captured|received|dropped)/.test(l)).pop() || 'capture stopped');
+      addLog(`Watch mode stopped (${watch_.error}) — retrying in 10 s`);
+      watch_.timer = setTimeout(startWatch, 10000);
+    }
+    stateChanged();
+  });
+}
+function stopWatch() {
+  clearTimeout(watch_.timer);
+  const p = watch_.proc; watch_.proc = null; watch_.running = false;
+  if (p) { try { p.kill(); } catch {} }
 }
 
 function addLog(msg) {
@@ -407,6 +548,7 @@ function handleDmxControl(data, len) {
 function handleArtnet(buf, rinfo) {
   if (buf.length < 10 || buf.toString('latin1', 0, 8) !== 'Art-Net\0') return;
   const src = rinfo.address;
+  if (buf.length >= 207 && buf.readUInt16LE(8) === 0x2100) { if (!ownIps.has(src)) recordPollReply(buf, src); return; }
   // Never take Art-Net from Resolume itself (its pixel-map output would loop back into its input)
   if (src === config.artnet.resolumeHost || src === config.osc.resolumeHost) return;
   if (ownIps.has(src)) return;                                // never re-forward our own packets (loop guard)
@@ -1135,6 +1277,8 @@ setInterval(() => {
   stats.artnet.pps = stats.artnet.in - lastCounts.artnet;
   lastCounts = { osc: stats.osc.in, artnet: stats.artnet.in };
   for (const u of anMon.values()) { u.pps = u.count - u.prev; u.prev = u.count; }
+  for (const [k, w] of watchMon) { w.pps = w.count - w.prev; w.prev = w.count; if (Date.now() - w.last > 60000) watchMon.delete(k); }
+  for (const [k, d] of artDevices) if (Date.now() - d.last > 600000) artDevices.delete(k);
   // housekeeping: forget universes the desk stopped sending
   const now = Date.now();
   let releasedHeld = false;
@@ -1186,8 +1330,16 @@ function startWeb() {
         src: [...(m.sources || new Map()).entries()].filter(([, t]) => now - t < 3000).map(([ip]) => ip).join(' + ') || m.src,
         pps: m.pps, status: m.status, age: now - m.last,
       }));
-      const sel = uni !== null && anMon.has(Number(uni)) ? [...anMon.get(Number(uni)).data] : null;
-      return json(res, 200, { oscSeq, osc: oscMon.filter((m) => m.seq > since), universes, data: sel });
+      const watching = [...watchMon.entries()].sort((a, b) => a[1].universe - b[1].universe || a[0].localeCompare(b[0])).map(([key, w]) => ({
+        key, universe: w.universe, net: w.universe >> 8, subnet: (w.universe >> 4) & 15, uni: w.universe & 15,
+        src: `${w.src} → ${w.dst}`, pps: w.pps, status: 'watch', age: now - w.last,
+      }));
+      const wkey = url.searchParams.get('watch');
+      const sel = wkey && watchMon.has(wkey) ? [...watchMon.get(wkey).data]
+        : uni !== null && anMon.has(Number(uni)) ? [...anMon.get(Number(uni)).data] : null;
+      const devices = [...artDevices.values()].sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true })).map((d) => ({ ...d, age: now - d.last }));
+      return json(res, 200, { oscSeq, osc: oscMon.filter((m) => m.seq > since), universes, watching, devices, data: sel,
+        watch: { enabled: config.monitor.watch, running: watch_.running, installing: watch_.installing, error: watch_.error, packets: watch_.packets } });
     }
     if (p === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -1219,7 +1371,8 @@ function startWeb() {
       }
       if (p === '/api/network/confirm') return json(res, 200, confirmNetwork());
       if (p === '/api/network/revert') return json(res, 200, await revertNetwork());
-      if (p === '/api/monitor/clear') { oscMon.length = 0; anMon.clear(); return json(res, 200, { ok: true }); }
+      if (p === '/api/monitor/clear') { oscMon.length = 0; anMon.clear(); watchMon.clear(); return json(res, 200, { ok: true }); }
+      if (p === '/api/artnet/scan') return json(res, 200, scanArtnet());
       const body = await readBody(req);
       if (!body) return json(res, 400, { ok: false, error: 'bad json' });
       if (p === '/api/owner') return json(res, 200, setOwner(body.owner, 'http'));
@@ -1248,6 +1401,7 @@ function startWeb() {
         else if (changed('artnet', ['deskIps'])) deskAllow = new Set(String(config.artnet.deskIps || '').split(',').map((x) => x.trim()).filter(Boolean));
         if (changed('control', ['tcpPort'])) { startTcp(); what.push('Q-SYS/Companion port'); }
         if (changed('update', ['branch', 'checkMinutes'])) scheduleUpdateChecks();
+        if (changed('monitor', ['watch'])) startWatch();
         addLog(`Settings saved${what.length ? ` — restarted ${what.join(' and ')}` : ''}`);
         if (config.web.port !== oldWebPort) addLog(`Web port changes to ${config.web.port} after restart`);
         return json(res, 200, { ok: true, config });
@@ -1278,6 +1432,7 @@ openSockets();
 startTcp();
 startWeb();
 scheduleUpdateChecks();
+startWatch();
 if (rolledBackNote) { addLog(rolledBackNote); setNotice(rolledBackNote); }
 if (loadNote) { addLog(loadNote); saveConfig(); } // write the repaired settings back so the damaged file is gone
 addLog(`Started — owner ${config.state.owner}${config.state.locked ? ' (locked)' : ''}`);

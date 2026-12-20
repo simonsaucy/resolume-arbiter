@@ -180,7 +180,7 @@
   .scroll { max-height:340px; overflow:auto; }
   .tag { display:inline-block; padding:2px 8px; border-radius:var(--r-sm); font:600 11px var(--sans); white-space:nowrap; }
   .t-fwd { background:rgba(48,209,88,0.14); color:var(--both); } .t-blocked { background:rgba(255,69,58,0.13); color:var(--none); }
-  .t-held { background:rgba(255,214,10,0.14); color:var(--pro7); } .t-control { background:rgba(10,132,255,0.16); color:#64a8ff; }
+  .t-held { background:rgba(255,214,10,0.14); color:var(--pro7); } .t-watch { background:rgba(90,200,250,0.14); color:var(--lx); } .t-control { background:rgba(10,132,255,0.16); color:#64a8ff; }
   .unis tbody tr { cursor:pointer; } .unis tbody tr:hover td { background:rgba(255,255,255,0.03); }
   .unis tr.sel td { background:rgba(10,132,255,0.12); }
   .legend { display:flex; gap:6px 14px; flex-wrap:wrap; font-size:12px; color:var(--dim); margin-top:12px; align-items:center; }
@@ -389,10 +389,33 @@
           <tbody id="uniRows"><tr><td colspan="6" style="color:var(--dim)">Nothing received yet</td></tr></tbody>
         </table>
       </div>
-      <div class="legend"><span><span class="tag t-fwd">sent on</span>passed to Resolume</span><span><span class="tag t-blocked">blocked</span>lighting not in control</span><span><span class="tag t-held">held</span>waiting for the desk to change</span><span><span class="tag t-control">control</span>desk control universe</span></div>
+      <div class="legend"><span><span class="tag t-fwd">sent on</span>passed to Resolume</span><span><span class="tag t-blocked">blocked</span>lighting not in control</span><span><span class="tag t-held">held</span>waiting for the desk to change</span><span><span class="tag t-control">control</span>desk control universe</span><span><span class="tag t-watch">passing</span>seen in watch mode, not sent by the Pi</span></div>
       <div class="hint" id="dmxTitle" style="margin-top:14px"></div>
       <div class="dmx" id="dmx" style="display:none"></div>
       <div id="dmxText" style="display:none"><div class="ut-sum" id="utSum"></div><div class="ut-list" id="utList"></div></div>
+    </section>
+
+    <section class="card">
+      <div class="rc-head" style="max-width:none">
+        <div><h2 style="margin:0;font-size:15px">Watch the lighting network</h2>
+          <p style="margin:2px 0 0">Show all Art-Net passing the Pi's port, e.g. the desk talking to Resolume. Watch only: nothing is forwarded.</p></div>
+        <label class="switch"><input type="checkbox" id="watchOn"><span></span></label>
+      </div>
+      <div class="hint" id="watchStatus"></div>
+      <div class="hint">Your switch has to copy that traffic to the Pi: set up <b>port mirroring</b> with the desk's or Resolume's port as the source and the Pi's port as the destination.</div>
+    </section>
+
+    <section class="card">
+      <div class="row" style="justify-content:space-between">
+        <div><h2 style="margin:0;font-size:15px">Art-Net devices</h2><div class="hint" style="margin:2px 0 0">Every Art-Net device that answers a scan: desks, nodes, media servers.</div></div>
+        <button class="btn" id="artScan">Scan</button>
+      </div>
+      <div class="scroll" style="max-height:260px;margin-top:10px">
+        <table>
+          <thead><tr><th>Name</th><th>IP</th><th>Outputs</th><th>Inputs</th><th>MAC</th><th>Seen</th></tr></thead>
+          <tbody id="devRows"><tr><td colspan="6" style="color:var(--dim)">Click Scan to look for Art-Net devices</td></tr></tbody>
+        </table>
+      </div>
     </section>
   </div>
 
@@ -796,7 +819,7 @@ function connect() {
 }
 
 // ---------- monitor ----------
-let oscSince = 0, oscPaused = false, selUni = null, oscEntries = [];
+let oscSince = 0, oscPaused = false, selUni = null, selKey = null, oscEntries = [];
 const dmxCells = [];
 for (let i = 0; i < 512; i++) {
   const d = document.createElement('div');
@@ -806,10 +829,15 @@ for (let i = 0; i < 512; i++) {
   dmxCells.push(d);
 }
 $('oscPause').onclick = () => { oscPaused = !oscPaused; $('oscPause').textContent = oscPaused ? 'Resume' : 'Pause'; };
-$('monClear').onclick = async () => { await post('/api/monitor/clear'); oscEntries = []; selUni = null; drawOsc(); };
+$('monClear').onclick = async () => { await post('/api/monitor/clear'); oscEntries = []; selUni = null; selKey = null; drawOsc(); };
+$('artScan').onclick = async () => { $('artScan').disabled = true; $('artScan').textContent = 'Scanning…'; await post('/api/artnet/scan'); setTimeout(() => { $('artScan').disabled = false; $('artScan').textContent = 'Scan'; }, 3000); };
+$('watchOn').onchange = async () => {
+  const r = await post('/api/config', { monitor: { watch: $('watchOn').checked } });
+  if (r && r.config) cfgCache = r.config;
+};
 $('oscFilter').oninput = () => drawOsc();
 
-const TAGS = { fwd: 'sent on', blocked: 'blocked', held: 'held', control: 'command' };
+const TAGS = { fwd: 'sent on', blocked: 'blocked', held: 'held', control: 'command', watch: 'passing' };
 function tag(r, uni) { return `<span class="tag t-${r}">${uni && r === 'control' ? 'control' : TAGS[r] || r}</span>`; }
 
 function drawOsc() {
@@ -867,29 +895,43 @@ function ago(ms) { return ms < 1500 ? '<span style="color:var(--both)">now</span
 async function pollMonitor() {
   if (page === 'monitor' && !document.hidden) {
     try {
-      const q = `oscSince=${oscPaused ? 1e15 : oscSince}` + (selUni !== null ? `&universe=${selUni}` : '');
+      const q = `oscSince=${oscPaused ? 1e15 : oscSince}` + (selKey ? `&watch=${encodeURIComponent(selKey)}` : selUni !== null ? `&universe=${selUni}` : '');
       const m = await (await fetch(`/api/monitor?${q}`)).json();
       if (!oscPaused && m.osc.length) { oscEntries.push(...m.osc); oscEntries = oscEntries.slice(-300); oscSince = m.oscSeq; drawOsc(); }
       if (!oscPaused && m.oscSeq < oscSince) oscSince = m.oscSeq;
-      if (selUni === null && m.universes.length) selUni = m.universes[0].universe;
-      $('uniRows').innerHTML = m.universes.length ? m.universes.map((u) =>
-        `<tr data-u="${u.universe}" class="${u.universe === selUni ? 'sel' : ''}"><td>${u.universe}</td><td>${u.net}.${u.subnet}.${u.uni}</td>` +
+      const watching = m.watching || [];
+      if (selKey && !watching.some((w) => w.key === selKey)) selKey = null;
+      if (selUni === null && !selKey) { if (m.universes.length) selUni = m.universes[0].universe; else if (watching.length) selKey = watching[0].key; }
+      const rows = [...m.universes.map((u) => ({ ...u, sel: !selKey && u.universe === selUni, attr: `data-u="${u.universe}"` })),
+                    ...watching.map((w) => ({ ...w, sel: w.key === selKey, attr: `data-k="${esc(w.key)}"` }))];
+      $('uniRows').innerHTML = rows.length ? rows.map((u) =>
+        `<tr ${u.attr} class="${u.sel ? 'sel' : ''}"><td>${u.universe}</td><td>${u.net}.${u.subnet}.${u.uni}</td>` +
         `<td>${esc(u.src)}</td><td>${u.pps}</td><td>${tag(u.status, true)}</td><td>${ago(u.age)}</td></tr>`).join('')
         : '<tr><td colspan="6" style="color:var(--dim)">Nothing received yet</td></tr>';
-      document.querySelectorAll('#uniRows tr[data-u]').forEach((tr) => tr.onclick = () => { selUni = Number(tr.dataset.u); });
+      document.querySelectorAll('#uniRows tr[data-u]').forEach((tr) => tr.onclick = () => { selUni = Number(tr.dataset.u); selKey = null; });
+      document.querySelectorAll('#uniRows tr[data-k]').forEach((tr) => tr.onclick = () => { selKey = tr.dataset.k; });
+      const w = m.watch || {};
+      if (document.activeElement !== $('watchOn')) $('watchOn').checked = !!w.enabled;
+      $('watchStatus').innerHTML = !w.enabled ? '' : w.installing ? 'Installing the capture tool… (needs internet, about a minute)'
+        : w.error ? `<span class="bad">${esc(w.error)}</span>`
+        : w.running ? (watching.length ? `<span class="good">● Watching</span> · ${watching.length} stream${watching.length === 1 ? '' : 's'} passing` : '<span class="good">● Watching</span> · nothing passing yet. Check the switch\'s port mirroring.') : 'Starting…';
+      const devs = m.devices || [];
+      if (devs.length) $('devRows').innerHTML = devs.map((d) => `<tr><td style="font-family:var(--sans)" title="${esc(d.longName)}">${esc(d.name || d.longName || '—')}</td><td>${esc(d.ip)}</td>` +
+        `<td>${d.outputs.join(', ') || '—'}</td><td>${d.inputs.join(', ') || '—'}</td><td>${esc(d.mac || '—')}</td><td>${ago(d.age)}</td></tr>`).join('');
       $('dmx').style.display = m.data && artMode === 'grid' ? '' : 'none';
       $('dmxText').style.display = m.data && artMode === 'text' ? '' : 'none';
       if (!m.data) $('dmxTitle').textContent = '';
       else {
         const ctlU = cfgCache?.artnet?.controlEnabled ? Number(cfgCache.artnet.controlUniverse) : -1;
         const ctlChs = Object.values(cfgCache?.artnet?.controlChannels || {}).filter(Boolean);
-        const isCtl = selUni === ctlU;
-        trackText(selUni, m.data);
+        const isCtl = !selKey && selUni === ctlU;
+        const shownU = selKey ? (watching.find((x) => x.key === selKey) || {}).universe : selUni;
+        trackText(selKey || selUni, m.data);
         if (artMode === 'text') {
-          $('dmxTitle').textContent = `Universe ${selUni} — channels above 0` + (isCtl ? ` · control channels ${ctlChs.join(', ')}` : '');
+          $('dmxTitle').textContent = `Universe ${shownU}${selKey ? ` (${selKey.split('|')[0].replace('>', ' → ')})` : ''} — channels above 0` + (isCtl ? ` · control channels ${ctlChs.join(', ')}` : '');
           renderText();
         } else {
-          $('dmxTitle').textContent = `Universe ${selUni} — hover a cell for its channel number` + (isCtl ? ` · outlined cells are desk control channels` : '');
+          $('dmxTitle').textContent = `Universe ${shownU}${selKey ? ` (${selKey.split('|')[0].replace('>', ' → ')})` : ''} — hover a cell for its channel number` + (isCtl ? ` · outlined cells are desk control channels` : '');
           for (let i = 0; i < 512; i++) {
             const v = m.data[i] ?? 0, c = dmxCells[i];
             c.firstChild.style.opacity = v ? (0.14 + 0.86 * (v / 255)).toFixed(3) : 0;
