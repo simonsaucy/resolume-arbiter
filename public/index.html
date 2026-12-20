@@ -427,8 +427,32 @@
     </section>
 
     <section class="card">
-      <h2>Updates from GitHub</h2>
-      <p class="sub">Connect this Pi to your repo once, and pushes show up as "Update ready" on the dashboard.</p>
+      <h2>Updates</h2>
+
+      <!-- connected: status + version + check/install -->
+      <div id="ghOn" style="display:none">
+        <div class="row" style="margin:8px 0 14px">
+          <span style="flex:1;font-size:14px"><span class="good">✓ Connected</span> to <code id="ghRepo"></code></span>
+          <button class="btn sm danger ghost" id="ghDisconnect">Disconnect</button>
+        </div>
+        <div class="kv">
+          <div>This Pi is on</div><div id="upCur">–</div>
+          <div>Latest on GitHub</div><div id="upLatest">–</div>
+          <div>Last checked</div><div id="upChecked">–</div>
+          <div>Status</div><div id="upStatus" style="font-family:inherit;font-size:14px">–</div>
+        </div>
+        <pre id="upChanges" style="display:none;color:var(--text);margin-top:12px"></pre>
+        <div class="row" style="margin-top:14px">
+          <button class="btn" id="upCheck">Check for updates</button>
+          <button class="btn warn" id="upInstall" style="display:none">Install update</button>
+          <span class="hint" id="upMsg" style="margin:0"></span>
+        </div>
+        <div class="hint">Installing restarts the arbiter — control drops for about 2 seconds, so not during a service.</div>
+      </div>
+
+      <!-- not connected: the 3 setup steps -->
+      <div id="ghOff">
+      <p class="sub">Connect this Pi to your GitHub repo once, and pushes show up as "Update ready" on the dashboard.</p>
       <div style="display:grid;gap:14px">
         <div>
           <div class="row" style="font-size:14px;margin-bottom:8px"><span class="stepnum">1</span>Copy this Pi's key</div>
@@ -443,6 +467,7 @@
           <div class="row"><input id="ghUrl" placeholder="git@github.com:you/resolume-arbiter.git" style="flex:1;min-width:220px"><button class="btn primary" id="ghConnect">Connect</button></div>
           <div id="ghMsg" style="font-size:13px;margin-top:8px"></div>
         </div>
+      </div>
       </div>
     </section>
 
@@ -544,6 +569,22 @@ function renderControl(s) {
   $('log').textContent = s.log.map((l) => `${new Date(l.t).toLocaleTimeString()}  ${l.msg}`).join('\n');
 }
 
+function renderUpdateCard(u) {
+  if ($('ghOn').style.display === 'none') return;
+  $('upCur').textContent = u.current || '–';
+  $('upLatest').textContent = u.latest || '–';
+  $('upChecked').textContent = u.checkedAt ? new Date(u.checkedAt).toLocaleTimeString() : 'not yet';
+  const busy = $('upCheck').dataset.busy;
+  $('upStatus').innerHTML = u.installing ? 'Installing… the page reloads when it\'s done'
+    : u.error ? `<span class="bad">Couldn't check: ${esc(u.error)}</span>`
+    : u.available ? `<span style="color:var(--pro7)">Update available — ${u.changes.length} change${u.changes.length === 1 ? '' : 's'}</span>`
+    : u.checkedAt ? '<span class="good">✓ Up to date</span>' : 'Checking…';
+  $('upChanges').style.display = u.available ? '' : 'none';
+  $('upChanges').textContent = u.changes.join('\n');
+  $('upInstall').style.display = u.available && !u.installing ? '' : 'none';
+  $('upCheck').disabled = !!busy || u.installing;
+}
+
 function renderUpdate(u) {
   if (!u.enabled) { $('ver').textContent = 'Not installed from GitHub'; $('updCheck').style.display = 'none'; return; }
   const checked = u.checkedAt ? new Date(u.checkedAt).toLocaleTimeString() : 'not yet';
@@ -565,6 +606,7 @@ function render(s) {
     knownVersion = s.update.current;
   }
   state = s;
+  renderUpdateCard(s.update);
   $('probCard').style.display = s.problems.length ? '' : 'none';
   $('probList').innerHTML = s.problems.map((p) => `<div><b>${esc(p.name)}:</b> ${esc(p.msg)}</div>`).join('');
   renderUpdate(s.update);
@@ -872,14 +914,14 @@ async function loadSystem() {
   $('nvmeLog').style.display = job ? '' : 'none';
   if (job) { const el = $('nvmeLog'); const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 20; el.textContent = job.log.join('\n'); if (atEnd) el.scrollTop = el.scrollHeight; }
 
-  // GitHub card
+  // Updates card
   if (s.github.pubkey) { $('ghKey').value = s.github.pubkey; $('ghKeyBtn').style.display = 'none'; }
-  if (s.github.remote && document.activeElement !== $('ghUrl') && !$('ghUrl').value) $('ghUrl').value = s.github.remote;
+  const connected = s.github.enabled && !!s.github.remote;
+  $('ghOn').style.display = connected ? '' : 'none';
+  $('ghOff').style.display = connected ? 'none' : '';
+  if (connected) $('ghRepo').textContent = s.github.remote.replace(/^git@github\.com:|^https:\/\/github\.com\//, '').replace(/\.git$/, '');
   if (!s.github.enabled) $('ghMsg').innerHTML = "<span class='bad'>This copy wasn't installed from git, so it can't take updates.</span>";
-  else if (s.github.remote && !$('ghMsg').dataset.fresh) {
-    $('ghMsg').innerHTML = s.github.verified ? `<span class="good">✓ Connected to ${esc(s.github.remote)}</span>`
-      : `<span class="bad">Set to ${esc(s.github.remote)}, but the last check failed${s.github.error ? `: ${esc(s.github.error)}` : ''}.</span>`;
-  }
+  if (state) renderUpdateCard(state.update);
 
   // nudge on the Control page
   const todo = [];
@@ -893,6 +935,24 @@ async function loadSystem() {
 }
 
 $('setupNudgeBtn').onclick = () => showPage('setup');
+$('upCheck').onclick = async () => {
+  $('upCheck').dataset.busy = '1'; $('upCheck').textContent = 'Checking…'; $('upMsg').textContent = '';
+  const r = await post('/api/update/check');
+  delete $('upCheck').dataset.busy; $('upCheck').textContent = 'Check for updates';
+  if (r && r.update) renderUpdateCard(r.update);
+};
+$('upInstall').onclick = async () => {
+  if (!confirm('Install the update now? The arbiter restarts and control drops for about 2 seconds.')) return;
+  const r = await post('/api/update/install');
+  if (r.note) $('upMsg').textContent = r.note;
+  else if (!r.ok) $('upMsg').innerHTML = `<span class="bad">${esc(r.error)}</span>`;
+};
+$('ghDisconnect').onclick = async () => {
+  if (!confirm("Disconnect from GitHub? This Pi stops checking for updates until you connect again. The key stays, so reconnecting is just pasting the address.")) return;
+  await post('/api/system/github/disconnect');
+  $('ghUrl').value = ''; $('ghMsg').textContent = '';
+  loadSystem();
+};
 $('nvmeGo').onclick = async () => {
   if (!confirm('Copy this system to the NVMe drive? Anything already on the NVMe drive will be erased. Takes a few minutes; keep the Pi powered on.')) return;
   const r = await post('/api/system/nvme');

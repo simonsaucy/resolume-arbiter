@@ -812,6 +812,15 @@ async function ensureKey() {
   return { ok: true, pubkey: fs.readFileSync(key + '.pub', 'utf8').trim() };
 }
 
+async function disconnectGithub() {
+  if (!update.enabled) return { ok: false, error: 'Not a git install' };
+  await git(['remote', 'remove', 'origin']).catch(() => {});
+  Object.assign(update, { latest: '', changes: [], available: false, error: '', checkedAt: 0 });
+  addLog('Disconnected from GitHub — no more update checks until you connect again');
+  stateChanged();
+  return { ok: true };
+}
+
 async function connectGithub(url) {
   url = String(url || '').trim();
   if (!/^(git@[\w.-]+:[\w.\/-]+|https:\/\/[\w.-]+\/[\w.\/-]+|ssh:\/\/[\w@.:\/-]+|\/[\w.\/-]+)$/.test(url)) {
@@ -871,6 +880,13 @@ function checkUpdate() {
 
 async function doCheckUpdate() {
   if (!update.enabled || update.installing) return;
+  const hasRemote = await git(['remote', 'get-url', 'origin']).then(() => true, () => false);
+  if (!hasRemote) {
+    update.current = await git(['rev-parse', '--short', 'HEAD']).catch(() => update.current);
+    Object.assign(update, { latest: '', changes: [], available: false, error: 'not connected to GitHub', checkedAt: Date.now() });
+    stateChanged();
+    return;
+  }
   const b = config.update.branch;
   try {
     update.current = await git(['rev-parse', '--short', 'HEAD']);
@@ -1134,6 +1150,7 @@ function startWeb() {
       if (p === '/api/update/install') return json(res, 200, await installUpdate());
       if (p === '/api/system/nvme') return json(res, 200, await moveToNvme());
       if (p === '/api/system/key') return json(res, 200, await ensureKey());
+      if (p === '/api/system/github/disconnect') return json(res, 200, await disconnectGithub());
       if (p === '/api/system/reboot' || p === '/api/system/shutdown') {
         const off = p.endsWith('shutdown');
         addLog(off ? 'Shutting down (from the dashboard)' : 'Restarting the Pi (from the dashboard)');
