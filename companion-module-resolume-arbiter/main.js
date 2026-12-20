@@ -2,9 +2,9 @@ const { InstanceBase, runEntrypoint, InstanceStatus, TCPHelper, combineRgb } = r
 
 const OWNERS = [
   { id: 'PRO7', label: 'ProPresenter', short: 'PRO7', color: combineRgb(255, 214, 10) },
-  { id: 'LIGHTING', label: 'Lighting', short: 'LX', color: combineRgb(90, 200, 250) },
+  { id: 'LIGHTING', label: 'Lighting', short: 'LIGHTS', color: combineRgb(90, 200, 250) },
   { id: 'BOTH', label: 'Both', short: 'BOTH', color: combineRgb(48, 209, 88) },
-  { id: 'NONE', label: 'Nobody', short: 'NONE', color: combineRgb(255, 69, 58) },
+  { id: 'NONE', label: 'Nobody', short: 'NOBODY', color: combineRgb(255, 69, 58) },
 ]
 const RED = combineRgb(255, 69, 58)
 const LIVE = combineRgb(220, 0, 0)   // tally red for whoever has control
@@ -189,7 +189,7 @@ class ArbiterInstance extends InstanceBase {
     const live = (id) => ({ feedbackId: 'owner_is', options: { owner: id }, style: { bgcolor: LIVE, color: WHITE } })
     const presets = {}
     for (const o of OWNERS) {
-      presets[`owner_${o.id}`] = btn('Owner', `${o.label} has control`, o.short, '24',
+      presets[`owner_${o.id}`] = btn('Owner', `${o.label} has control`, o.short, '18',
         [{ actionId: 'set_owner', options: { owner: o.id } }], [live(o.id)])
     }
     for (const o of OWNERS) {
@@ -204,13 +204,13 @@ class ArbiterInstance extends InstanceBase {
     presets.lock_off = btn('Lock', 'Unlock', 'UNLOCK', '18', [{ actionId: 'lock', options: { mode: '0' } }], [])
     presets.wait_toggle = btn('Wait for desk', 'Wait for desk change toggle', 'DESK\nWAIT', '18',
       [{ actionId: 'wait_for_change', options: { mode: 'TOGGLE' } }],
-      [{ feedbackId: 'wait_on', options: {}, style: { bgcolor: AMBER, color: BLACK, text: 'DESK\nWAIT ON' } }])
-    presets.held = btn('Wait for desk', 'Universes held', `HELD\n${v('held_universes')}`, '18', [],
+      [{ feedbackId: 'wait_on', options: {}, style: { bgcolor: AMBER, color: BLACK, text: 'DESK\nWAIT ON', size: '14' } }])
+    presets.held = btn('Wait for desk', 'Universes held', `HELD\n${v('held_universes')}`, '14', [],
       [{ feedbackId: 'held', options: {}, style: { bgcolor: AMBER, color: BLACK } }])
-    presets.status = btn('Status', 'Who has control', `VIDEO\n${v('owner_label')}`, '18', [],
+    presets.status = btn('Status', 'Who has control', `VIDEO\n${v('owner_label')}`, '14', [],
       [...OWNERS.map((o) => ({ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } })),
        { feedbackId: 'locked', options: {}, style: { text: `VIDEO\n${v('owner_label')}\nLOCKED`, size: '14' } }], 'VIDEO\nOFFLINE')
-    presets.connection = btn('Status', 'Arbiter connection', 'ARB\nONLINE', '18', [], [], 'ARB\nOFFLINE')
+    presets.connection = btn('Status', 'Arbiter connection', 'ARB\nONLINE', '14', [], [], 'ARB\nOFFLINE')
     presets.connection.style.bgcolor = combineRgb(20, 80, 40)
     this.setPresetDefinitions(presets)
   }
