@@ -997,6 +997,7 @@ function publicState() {
     heldUniverses: [...gated.keys()],
     problems: currentProblems(),
     dmxControl: { enabled: !!config.artnet.controlEnabled, live: Date.now() - dmxControl.last < 5000, values: dmxControl.values, on: dmxControl.on },
+    clients: tcpClients.size,
     stats,
     log,
   };

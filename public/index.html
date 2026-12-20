@@ -51,6 +51,13 @@
   .tgl.on .sw { background:var(--both); } .tgl.on .sw::after { left:19px; }
   .tgl.on.lockc .sw { background:var(--none); }
   .tgl b { display:block; font-size:14px; } .tgl span { display:block; font-size:12.5px; color:var(--dim); }
+  .sendto { border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .st-row { display:grid; grid-template-columns:10px 1fr auto; gap:12px; align-items:center; padding:10px 14px; border-top:1px solid #191919; }
+  .st-row:first-child { border-top:none; }
+  .st-row b { display:block; font-weight:500; font-size:14px; } .st-row span:not(.dot) { font-size:12px; color:var(--dim); }
+  .st-addr { font:13px ui-monospace, monospace; color:var(--text); background:#000; border:1px solid var(--line); border-radius:8px; padding:6px 10px; cursor:pointer; white-space:nowrap; }
+  .st-addr:hover { border-color:var(--lx); }
+  .st-addr.copied { border-color:var(--both); color:var(--both); }
   .sources { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
   .src .top { display:flex; align-items:center; gap:10px; }
   .src .name { font-weight:600; font-size:15px; flex:1; }
@@ -247,15 +254,17 @@
       </section>
     </div>
 
-    <section class="card" id="setupCard" style="display:none">
-      <h2>Setup checklist</h2>
-      <p class="sub">Point your gear at the arbiter instead of straight at Resolume.</p>
-      <ul class="steps">
-        <li><span class="dot" id="ck1"></span><div>In ProPresenter, set the OSC output to <code id="ckP7"></code>.</div></li>
-        <li><span class="dot" id="ck2"></span><div>On the lighting desk, send Art-Net (unicast) to <code id="ckLx"></code>, not to Resolume.</div></li>
-        <li><span class="dot" id="ck3"></span><div>In Resolume, turn on OSC input (port <code id="ckROsc"></code>) and Art-Net DMX input on <code id="ckRAn"></code>.</div></li>
-      </ul>
-      <div class="hint">Each dot turns green once that signal shows up. This card hides when both sources are live.</div>
+    <section class="card" id="sendCard">
+      <h2>Send to this Pi</h2>
+      <p class="sub">Point these at the arbiter instead of straight at Resolume. Click an address to copy it.</p>
+      <div class="sendto">
+        <div class="st-row"><span class="dot" id="stP7Dot"></span><div><b>ProPresenter OSC output</b><span>Where Pro7 sends its OSC</span></div><button type="button" class="st-addr" id="stP7"></button></div>
+        <div class="st-row"><span class="dot" id="stLxDot"></span><div><b>Lighting desk Art-Net</b><span>Unicast. Art-Net is always port 6454</span></div><button type="button" class="st-addr" id="stLx"></button></div>
+        <div class="st-row"><span class="dot" id="stTcpDot"></span><div><b>Q-SYS and Companion</b><span>TCP</span></div><button type="button" class="st-addr" id="stTcp"></button></div>
+        <div class="st-row"><span class="dot" id="stOscDot"></span><div><b>OSC commands</b><span>/arbiter/… from anything else</span></div><button type="button" class="st-addr" id="stOsc"></button></div>
+        <div class="st-row"><span class="dot ok"></span><div><b>This page</b><span>Bookmark it</span></div><button type="button" class="st-addr" id="stWeb"></button></div>
+      </div>
+      <div class="hint" id="stRes"></div>
     </section>
 
     <section class="card">
@@ -598,17 +607,39 @@ function renderControl(s) {
   $('p7Pps').textContent = so.pps; $('lxPps').textContent = sa.pps;
   $('p7Cnt').textContent = `${so.fwd} / ${so.blocked}`; $('lxCnt').textContent = `${sa.fwd} / ${sa.blocked} / ${sa.held}`;
 
-  const b = s.network.bindings, c = cfgCache;
-  const myIp = (x) => x === '0.0.0.0' ? (s.network.interfaces[0]?.address || 'this Pi') : x;
-  if (c) {
-    $('ckP7').textContent = `${myIp(b.osc)} port ${c.osc.listenPort}`;
-    $('ckLx').textContent = myIp(b.dmx);
-    $('ckROsc').textContent = c.osc.resolumePort; $('ckRAn').textContent = c.artnet.resolumeHost;
-  }
-  $('ck1').className = `dot ${so.last ? 'ok' : ''}`; $('ck2').className = `dot ${sa.last ? 'ok' : ''}`;
-  $('ck3').className = `dot ${so.fwd || sa.fwd ? 'ok' : ''}`;
-  $('setupCard').style.display = so.last && sa.last ? 'none' : '';
+  renderSendTo(s, so, sa);
   $('log').textContent = s.log.map((l) => `${new Date(l.t).toLocaleTimeString()}  ${l.msg}`).join('\n');
+}
+
+// The address each kind of traffic should be sent to. "0.0.0.0" means the arbiter listens on
+// every network, so show the main network port's address (the one this page is usually opened on).
+function renderSendTo(s, so, sa) {
+  const c = cfgCache; if (!c) return;
+  const b = s.network.bindings, ifs = s.network.interfaces || [];
+  const main = (ifs.find((i) => i.name === s.network.config.parent) || ifs.find((i) => i.address === location.hostname) || ifs[0] || {}).address || location.hostname;
+  const ip = (x) => (!x || x === '0.0.0.0') ? main : x;
+  const set = (id, text) => { if ($(id).textContent !== text && !$(id).classList.contains('copied')) $(id).textContent = text; };
+  set('stP7', `${ip(b.osc)}:${c.osc.listenPort}`);
+  set('stLx', ip(b.dmx));
+  set('stTcp', `${ip(b.control)}:${c.control.tcpPort}`);
+  set('stOsc', `${ip(b.control)}:${c.control.oscPort}`);
+  set('stWeb', `http://${ip(b.control)}:${c.web.port}`);
+  $('stP7Dot').className = `dot ${so.last ? 'ok' : ''}`;
+  $('stLxDot').className = `dot ${sa.last ? 'ok' : ''}`;
+  $('stTcpDot').className = `dot ${s.clients ? 'ok' : ''}`;
+  $('stOscDot').className = `dot ${s.stats.control?.lastSource === 'osc' ? 'ok' : ''}`;
+  $('stRes').textContent = `In Resolume, turn on OSC input on port ${c.osc.resolumePort} and Art-Net input on ${c.artnet.resolumeHost}.`;
+}
+for (const id of ['stP7', 'stLx', 'stTcp', 'stOsc', 'stWeb']) {
+  $(id).onclick = () => {
+    const el = $(id), text = el.textContent;
+    const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    if (!ok && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+    el.classList.add('copied'); el.textContent = 'Copied';
+    setTimeout(() => { el.classList.remove('copied'); el.textContent = text; }, 1000);
+  };
 }
 
 function renderUpdateCard(u) {
