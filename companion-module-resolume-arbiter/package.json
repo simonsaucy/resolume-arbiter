@@ -1,11 +1,11 @@
 {
   "name": "resolume-arbiter",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "main": "main.js",
   "type": "commonjs",
   "license": "MIT",
   "dependencies": {
-    "@companion-module/base": "~1.15.1"
+    "@companion-module/base": "~1.14.1"
   },
   "devDependencies": {
     "@companion-module/tools": "^2.9.1"
