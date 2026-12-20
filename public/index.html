@@ -146,6 +146,8 @@
   td.devname { font-family:var(--sans); font-size:13px; max-width:340px; }
   .nm { color:var(--text); font-weight:600; }
   .dim { color:var(--dim); }
+  .editbtn { background:none; border:0; padding:3px 4px; margin-left:4px; color:var(--dim); cursor:pointer; border-radius:6px; vertical-align:-2px; line-height:0; }
+  .editbtn:hover { color:var(--blue); background:var(--card2); }
   .linkbtn { background:none; border:0; padding:0 0 0 6px; color:var(--blue); font:500 12px var(--sans); cursor:pointer; }
   .linkbtn:hover { text-decoration:underline; }
   .nameIn { width:100%; min-width:180px; background:var(--card2); border:1px solid var(--blue); border-radius:8px; color:var(--text); font:13px var(--sans); padding:5px 8px; }
@@ -420,7 +422,7 @@
 
     <section class="card">
       <div class="row" style="justify-content:space-between">
-        <div><h2 style="margin:0;font-size:15px">Art-Net devices</h2><div class="hint" style="margin:2px 0 0">Every Art-Net device that answers a scan: desks, nodes, media servers. Click <b>Name it</b> to label one that has no name.</div><div class="hint bad" id="devMsg" style="margin:2px 0 0"></div></div>
+        <div><h2 style="margin:0;font-size:15px">Art-Net devices</h2><div class="hint" style="margin:2px 0 0">Every Art-Net device that answers a scan: desks, nodes, media servers. Click ✎ to name one.</div><div class="hint bad" id="devMsg" style="margin:2px 0 0"></div></div>
         <button class="btn" id="artScan">Scan</button>
       </div>
       <div class="scroll" style="max-height:260px;margin-top:10px">
@@ -926,7 +928,7 @@ function devNameCell(d) {
   const own = ipName(d.ip), auto = d.name || d.longName;
   const shown = own ? `<span class="nm">${esc(own)}</span>${auto ? ` <span class="dim">${esc(auto)}</span>` : ''}`
     : auto ? esc(auto) : '<span class="dim">No name</span>';
-  return `<td class="devname" title="${esc(d.longName || '')}">${shown} <button class="linkbtn" data-name="${esc(d.ip)}">${own ? 'Rename' : 'Name it'}</button></td>`;
+  return `<td class="devname" title="${esc(d.longName || '')}">${shown} <button class="editbtn" data-name="${esc(d.ip)}" title="${own ? 'Rename' : 'Name this device'}" aria-label="${own ? 'Rename' : 'Name this device'}"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M11.3 2.3a1.4 1.4 0 0 1 2 2L5.6 12 2.5 13l1-3.1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></button></td>`;
 }
 function editName(ip) {
   const td = document.querySelector(`#devRows button[data-name="${CSS.escape(ip)}"]`)?.closest('td');
