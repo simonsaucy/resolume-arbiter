@@ -3,6 +3,19 @@
 Gatekeeper between ProPresenter (OSC), the lighting desk (Art-Net) and Resolume.
 Only the source that owns control gets through. No npm dependencies (Node 18+).
 
+![Control page](docs/screenshots/control.png)
+
+## Screenshots
+
+| | |
+|---|---|
+| **Monitor**: live OSC log and Art-Net universes | **Art-Net text view**: every channel with value and percent |
+| ![Monitor](docs/screenshots/monitor.png) | ![Art-Net text view](docs/screenshots/monitor-text.png) |
+| **Desk control**: one non-dim channel per function | **Network**: tagged VLANs and which network each signal lives on |
+| ![Desk control](docs/screenshots/desk-control.png) | ![Network](docs/screenshots/network.png) |
+| **Setup**: NVMe, GitHub updates, power | **On a phone** |
+| ![Setup](docs/screenshots/setup.png) | <img src="docs/screenshots/phone.png" alt="Control page on a phone" width="260"> |
+
 ## Signal flow
 - Pro7 OSC output  -> Pi :7001  -> Resolume :7000 (when owner = PRO7 or BOTH)
 - Desk Art-Net     -> Pi :6454  -> Resolume :6454 (when owner = LIGHTING or BOTH)
