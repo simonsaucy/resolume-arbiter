@@ -38,6 +38,7 @@ const DMX_LABEL = { pro7: 'ProPresenter', lighting: 'Lighting', both: 'Both', no
 
 const DEFAULTS = {
   web: { port: 8080 },
+  hidden: { sources: [] },     // warnings the user cleared, e.g. 'artnet:192.168.109.246'
   osc: {
     listenPort: 7001,          // ProPresenter sends its OSC here instead of to Resolume
     resolumeHost: '10.0.0.20', // Resolume machine (control network)
@@ -135,6 +136,7 @@ const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
 const isIp = (s) => /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(s || '') && s.split('.').every((o) => +o <= 255);
 
 function validateConfig(c) {
+  if (!Array.isArray(c.hidden.sources) || !c.hidden.sources.every((k) => typeof k === 'string')) return 'Hidden warnings list is invalid';
   if (!isPort(c.web.port)) return 'Web port must be 1–65535';
   if (!isPort(c.osc.listenPort)) return 'Pro7 OSC listen port must be 1–65535';
   if (!isPort(c.osc.resolumePort)) return 'Resolume OSC port must be 1–65535';
@@ -554,7 +556,7 @@ function handleArtnet(buf, rinfo) {
   if (ownIps.has(src)) return;                                // never re-forward our own packets (loop guard)
   const opcode = buf.readUInt16LE(8);
   if (!inNet(src, dmxNet) || (deskAllow.size && !deskAllow.has(src))) {
-    if (opcode === 0x5000) { strays.artnet.t = Date.now(); strays.artnet.src = src; }
+    if (opcode === 0x5000) noteStray('artnet', src);
     return;
   }
   if (opcode !== 0x5000 && opcode !== 0x5200) return;        // ArtDmx and ArtSync only
@@ -654,7 +656,25 @@ function roleSubnet(role) {
 function dmxSubnet() { return roleSubnet('dmx'); }
 
 // ---------- production health tracking ----------
-const strays = { osc: { t: 0, src: '' }, artnet: { t: 0, src: '' } };    // traffic arriving on the wrong network
+const strays = { osc: new Map(), artnet: new Map() };    // traffic arriving on the wrong network: ip -> last seen
+function noteStray(kind, ip) {
+  const m = strays[kind];
+  if (!m.has(ip) && m.size >= 64) m.delete(m.keys().next().value);   // keep the list bounded
+  m.set(ip, Date.now());
+}
+const isHidden = (key) => (config.hidden.sources || []).includes(key);
+function hideWarning(key) {
+  if (typeof key !== 'string' || !/^(osc|artnet):[\d.]{7,15}$/.test(key)) return { ok: false, error: 'Unknown warning' };
+  if (!isHidden(key)) { config.hidden.sources = [...(config.hidden.sources || []), key]; saveConfig(); addLog(`Warning hidden: ${key.replace(':', ' from ')}`); }
+  stateChanged();
+  return { ok: true };
+}
+function unhideWarning(key) {
+  config.hidden.sources = key ? (config.hidden.sources || []).filter((k) => k !== key) : [];
+  saveConfig(); addLog(key ? `Warning shown again: ${key.replace(':', ' from ')}` : 'All hidden warnings shown again');
+  stateChanged();
+  return { ok: true };
+}
 const sendErr = { osc: { t: 0, msg: '', logged: 0 }, artnet: { t: 0, msg: '', logged: 0 } };
 function onSendResult(kind) {
   return (err) => {
@@ -717,7 +737,7 @@ function openSockets() {
 }
 
 function onPro7Osc(buf, rinfo) {
-    if (!inNet(rinfo.address, oscNet) && !ownIps.has(rinfo.address)) { strays.osc.t = Date.now(); strays.osc.src = rinfo.address; return; }
+    if (!inNet(rinfo.address, oscNet) && !ownIps.has(rinfo.address)) { noteStray('osc', rinfo.address); return; }
     // /arbiter/... from ProPresenter = a control command (works whoever owns control, unless locked); never sent to Resolume
     if (buf.length > 9 && buf.toString('latin1', 0, 9) === '/arbiter/') {
       monitorOsc(buf, rinfo, 'pro7', 'control');
@@ -1153,8 +1173,14 @@ function currentProblems() {
   const out = [...socketProblems.entries()].map(([name, msg]) => ({ name, msg }));
   if (now - sendErr.osc.t < 5000) out.push({ name: 'Resolume OSC', msg: `Can't reach ${config.osc.resolumeHost} (${sendErr.osc.msg}). Is the Resolume machine on and on this network?` });
   if (now - sendErr.artnet.t < 5000) out.push({ name: 'Resolume Art-Net', msg: `Can't reach ${config.artnet.resolumeHost} (${sendErr.artnet.msg}). Check the Resolume Art-Net IP.` });
-  if (now - strays.osc.t < 10000) out.push({ name: 'ProPresenter OSC', msg: `OSC from ${strays.osc.src} is being ignored — it isn't on the network set for OSC (${oscNet ? oscNet.label : '?'}). Check Network → Where does each signal live.` });
-  if (now - strays.artnet.t < 10000) out.push({ name: 'Art-Net', msg: `Art-Net from ${strays.artnet.src} is being ignored — ${deskAllow.size && inNet(strays.artnet.src, dmxNet) ? "it isn't in the desk IP list in Settings" : `it isn't on the DMX network (${dmxNet ? dmxNet.label : '?'})`}.` });
+  for (const [ip, t] of strays.osc) {
+    if (now - t >= 10000 || isHidden(`osc:${ip}`)) continue;
+    out.push({ name: 'ProPresenter OSC', hide: `osc:${ip}`, msg: `OSC from ${ip} is being ignored — it isn't on the network set for OSC (${oscNet ? oscNet.label : '?'}). Check Network → Where does each signal live.` });
+  }
+  for (const [ip, t] of strays.artnet) {
+    if (now - t >= 10000 || isHidden(`artnet:${ip}`)) continue;
+    out.push({ name: 'Art-Net', hide: `artnet:${ip}`, msg: `Art-Net from ${ip} is being ignored — ${deskAllow.size && inNet(ip, dmxNet) ? "it isn't in the desk IP list in Settings" : `it isn't on the DMX network (${dmxNet ? dmxNet.label : '?'})`}.` });
+  }
   for (const [u, m] of anMon) {
     const srcs = [...(m.sources || new Map()).entries()].filter(([, t]) => now - t < 3000).map(([ip]) => ip);
     if (srcs.length > 1) out.push({ name: `Universe ${u}`, msg: `Arriving from ${srcs.length} places at once (${srcs.join(', ')}). Resolume will merge them — is a backup desk or another node sending too?` });
@@ -1172,6 +1198,7 @@ function publicState() {
     waitForChange: config.state.waitForChange,
     heldUniverses: [...gated.keys()],
     problems: currentProblems(),
+    hiddenWarnings: [...(config.hidden.sources || [])],
     dmxControl: { enabled: !!config.artnet.controlEnabled, live: Date.now() - dmxControl.last < 5000, values: dmxControl.values, on: dmxControl.on },
     clients: tcpClients.size,
     stats,
@@ -1386,6 +1413,8 @@ function startWeb() {
       if (p === '/api/network') return json(res, 200, await applyNetwork(body));
       if (p === '/api/system/github') return json(res, 200, await connectGithub(body.url));
       if (p === '/api/system/hostname') return json(res, 200, await setHostname(body.name));
+      if (p === '/api/warnings/hide') return json(res, 200, hideWarning(body.key));
+      if (p === '/api/warnings/show') return json(res, 200, unhideWarning(body.key));
       if (p === '/api/config') {
         const oldWebPort = config.web.port;
         const { state, network, ...rest } = body;

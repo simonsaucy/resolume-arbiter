@@ -143,6 +143,13 @@
   .check { display:flex; gap:9px; align-items:center; font-size:13.5px; margin-top:12px; cursor:pointer; }
   details summary { cursor:pointer; color:var(--dim); font-size:13px; font-weight:500; user-select:none; }
   details summary:hover { color:var(--text); }
+  .prob { display:flex; align-items:flex-start; gap:12px; }
+  .prob > div { flex:1; }
+  .btn.sm { padding:4px 12px; font-size:12px; min-height:0; flex:none; }
+  .hidden-warn { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin:10px 0 4px; }
+  #hiddenList { display:flex; gap:8px; flex-wrap:wrap; }
+  .hw-chip { display:inline-flex; align-items:center; gap:8px; background:var(--card2, #2c2c2e); border-radius:999px; padding:4px 6px 4px 12px; font:13px 'Geist Mono', ui-monospace, monospace; color:var(--text); }
+  .hw-chip button { background:none; border:0; color:var(--pro7, #0a84ff); font:600 12px -apple-system, system-ui, sans-serif; cursor:pointer; padding:2px 6px; }
   .savebar { position:sticky; bottom:0; z-index:4; display:flex; align-items:center; gap:12px; margin:18px -20px -18px; padding:12px 20px;
              background:rgba(28,28,30,0.94); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); border-top:0.5px solid var(--line); border-radius:0 0 var(--r-xl) var(--r-xl); }
 
@@ -474,6 +481,7 @@
   <div class="page" id="page-settings" style="display:none">
     <section class="card">
       <div class="pi-ip"><span class="label">This Pi's IP</span><button type="button" class="st-addr" id="setIp">–</button><span class="hint" id="setIpMore" style="margin:0"></span></div>
+      <div class="hidden-warn" id="hiddenWarn" style="display:none"><span class="label">Cleared warnings</span><div id="hiddenList"></div></div>
       <form id="cfg">
         <div class="group">
           <h3>Resolume</h3>
@@ -653,6 +661,19 @@ const NAMES = { PRO7: 'ProPresenter', LIGHTING: 'Lighting', BOTH: 'Both', NONE: 
 const COLORS = { PRO7: 'var(--pro7)', LIGHTING: 'var(--lx)', BOTH: 'var(--both)', NONE: 'var(--none)' };
 let state = null, page = 'control', cfgCache = null;
 
+function renderHidden(list) {
+  $('hiddenWarn').style.display = list.length ? '' : 'none';
+  const key = JSON.stringify(list);
+  if ($('hiddenList').dataset.k === key) return;
+  $('hiddenList').dataset.k = key;
+  $('hiddenList').innerHTML = list.map((k) => { const [kind, ip] = k.split(':'); return `<span class="hw-chip">${esc(ip)} <span class="hint" style="margin:0">${kind === 'osc' ? 'OSC' : 'Art-Net'}</span><button data-show="${esc(k)}">Show again</button></span>`; }).join('');
+}
+document.addEventListener('click', async (e) => {
+  const h = e.target.closest('[data-hide]'), sh = e.target.closest('[data-show]');
+  if (h) { h.disabled = true; await post('/api/warnings/hide', { key: h.dataset.hide }); }
+  if (sh) { sh.disabled = true; await post('/api/warnings/show', { key: sh.dataset.show }); }
+});
+
 async function post(url, body) {
   try {
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
@@ -800,7 +821,8 @@ function render(s) {
   state = s;
   renderUpdateCard(s.update);
   $('probCard').style.display = s.problems.length ? '' : 'none';
-  $('probList').innerHTML = s.problems.map((p) => `<div><b>${esc(p.name)}:</b> ${esc(p.msg)}</div>`).join('');
+  $('probList').innerHTML = s.problems.map((p) => `<div class="prob"><div><b>${esc(p.name)}:</b> ${esc(p.msg)}</div>${p.hide ? `<button class="btn sm" data-hide="${esc(p.hide)}" title="Stop warning about this source. The traffic is still ignored.">Clear</button>` : ''}</div>`).join('');
+  renderHidden(s.hiddenWarnings || []);
   renderUpdate(s.update);
   renderControl(s);
   renderNetworkStatus(s.network);
