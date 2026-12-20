@@ -359,6 +359,7 @@
       <p class="sub">Point these at the arbiter instead of straight at Resolume. Click an address to copy it.</p>
       <div class="sendto">
         <div class="st-row"><span class="dot" id="stP7Dot"></span><div><b>ProPresenter OSC output</b><span>Where Pro7 sends its OSC</span></div><button type="button" class="st-addr" id="stP7"></button></div>
+        <div class="st-row"><span class="dot"></span><div><b>ProPresenter RossTalk</b><span>Pro7 RossTalk device, Network (TCP)</span></div><button type="button" class="st-addr" id="stRoss"></button></div>
         <div class="st-row"><span class="dot" id="stLxDot"></span><div><b>Lighting desk Art-Net</b><span>Unicast. Art-Net is always port 6454</span></div><button type="button" class="st-addr" id="stLx"></button></div>
         <div class="st-row"><span class="dot" id="stTcpDot"></span><div><b>Q-SYS and Companion</b><span>TCP</span></div><button type="button" class="st-addr" id="stTcp"></button></div>
         <div class="st-row"><span class="dot" id="stOscDot"></span><div><b>OSC commands</b><span>/arbiter/… from anything else</span></div><button type="button" class="st-addr" id="stOsc"></button></div>
@@ -504,10 +505,16 @@
 
         <div class="group">
           <h3>ProPresenter</h3>
-          <p>Point Pro7's OSC output at the Pi on this port.</p>
+          <p>Point Pro7's OSC or RossTalk device at the Pi. While ProPresenter has control, RossTalk is passed on to Companion; otherwise it's dropped.</p>
           <div class="fields">
-            <label class="f">Port the arbiter listens on<input name="osc.listenPort" type="number"></label>
+            <label class="f">OSC port (UDP)<input name="osc.listenPort" type="number"></label>
+            <label class="f">RossTalk port (TCP)<input name="rosstalk.listenPort" type="number" min="0"></label>
           </div>
+          <div class="fields">
+            <label class="f">Send RossTalk on to<input name="rosstalk.forwardHost" placeholder="Companion IP, e.g. 192.168.110.2"></label>
+            <label class="f">Its RossTalk port<input name="rosstalk.forwardPort" type="number"></label>
+          </div>
+          <div class="hint">Companion: Settings → RossTalk listener on (port 7788). RossTalk port 0 turns this off.</div>
         </div>
 
         <div class="group">
@@ -764,6 +771,7 @@ function renderSendTo(s, so, sa) {
   const ip = (x) => (!x || x === '0.0.0.0') ? main : x;
   const set = (id, text) => { if ($(id).textContent !== text && !$(id).classList.contains('copied')) $(id).textContent = text; };
   set('stP7', `${ip(b.osc)}:${c.osc.listenPort}`);
+  set('stRoss', c.rosstalk && c.rosstalk.listenPort ? `${ip(b.osc)}:${c.rosstalk.listenPort}` : 'off');
   set('stLx', ip(b.dmx));
   set('stTcp', `${ip(b.control)}:${c.control.tcpPort}`);
   set('stOsc', `${ip(b.control)}:${c.control.oscPort}`);
@@ -778,7 +786,7 @@ function renderSendTo(s, so, sa) {
   $('stOscDot').className = `dot ${s.stats.control?.lastSource === 'osc' ? 'ok' : ''}`;
   $('stRes').textContent = `In Resolume, turn on OSC input on port ${c.osc.resolumePort} and Art-Net input on ${c.artnet.resolumeHost}.`;
 }
-for (const id of ['stP7', 'stLx', 'stTcp', 'stOsc', 'stWeb', 'setIp']) {
+for (const id of ['stP7', 'stRoss', 'stLx', 'stTcp', 'stOsc', 'stWeb', 'setIp']) {
   $(id).onclick = () => {
     const el = $(id), text = el.textContent;
     const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();

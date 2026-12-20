@@ -45,6 +45,11 @@ const DEFAULTS = {
     resolumeHost: '10.0.0.20', // Resolume machine (control network)
     resolumePort: 7000,        // Resolume OSC input port
   },
+  rosstalk: {
+    listenPort: 7788,          // ProPresenter's RossTalk (TCP) device points here; 0 = off
+    forwardHost: '',           // where allowed RossTalk goes on to (e.g. Companion's IP)
+    forwardPort: 7788,         // Companion's RossTalk listener port
+  },
   control: {
     tcpPort: 7200,             // line-based TCP control + live feedback (Q-SYS, Companion)
     oscPort: 7100,             // /arbiter/... control messages (Companion, Pro7 actions, etc.)
@@ -160,6 +165,10 @@ function validateConfig(c) {
       if (ch) used.push(ch);
     }
   }
+  if (!(c.rosstalk.listenPort === 0 || isPort(c.rosstalk.listenPort))) return 'RossTalk port must be 1–65535 (or 0 for off)';
+  if (!isPort(c.rosstalk.forwardPort)) return 'RossTalk forward port must be 1–65535';
+  if (c.rosstalk.forwardHost && !/^[A-Za-z0-9.-]{1,253}$/.test(c.rosstalk.forwardHost)) return 'RossTalk forward address is not valid';
+  if (c.rosstalk.listenPort && [c.control.tcpPort, c.web.port].includes(c.rosstalk.listenPort)) return 'RossTalk port must differ from the TCP control and web ports';
   const ports = [c.osc.listenPort, c.control.oscPort, c.control.tcpPort, c.web.port];
   if (new Set(ports.slice(0, 2)).size < 2) return 'Pro7 OSC port and OSC control port must be different';
   if (c.control.tcpPort === c.web.port) return 'TCP control port and web port must be different';
@@ -1186,6 +1195,7 @@ function currentProblems() {
   const now = Date.now();
   const out = [...socketProblems.entries()].map(([name, msg]) => ({ name, msg }));
   if (now - sendErr.osc.t < 5000) out.push({ name: 'Resolume OSC', msg: `Can't reach ${config.osc.resolumeHost} (${sendErr.osc.msg}). Is the Resolume machine on and on this network?` });
+  if (now - rossErr.t < 10000) out.push({ name: 'RossTalk', msg: `Can't reach ${config.rosstalk.forwardHost}:${config.rosstalk.forwardPort} (${rossErr.msg}). Is Companion's RossTalk listener on?` });
   if (now - sendErr.artnet.t < 5000) out.push({ name: 'Resolume Art-Net', msg: `Can't reach ${config.artnet.resolumeHost} (${sendErr.artnet.msg}). Check the Resolume Art-Net IP.` });
   for (const [ip, t] of strays.osc) {
     if (now - t >= 10000 || isHidden(`osc:${ip}`)) continue;
@@ -1281,6 +1291,71 @@ function handleTcpLine(sock, line) {
   else r = { ok: false, error: `unknown command ${c}` };
   if (!r.ok) sock.write(`ERR ${r.error}\r\n`);
   sock.write(tcpStateLines()); // always confirm the real state, so panels can't drift out of sync
+}
+
+// ---------- RossTalk passthrough (ProPresenter -> arbiter -> Companion) ----------
+// Pro7's RossTalk device connects here over TCP. Each line is passed on to forwardHost
+// only while ProPresenter is allowed control; otherwise it is dropped, like Pro7 OSC.
+let rossServer, rossOut = null;
+const rossErr = { t: 0, msg: '' };
+const rossClients = new Set();
+function rossSend(line) {
+  const host = config.rosstalk.forwardHost, port = config.rosstalk.forwardPort;
+  if (!host) return false;
+  if (!rossOut || rossOut.destroyed) {
+    const out = net.connect({ host, port });
+    rossOut = out;
+    out.setNoDelay(true);
+    out.setKeepAlive(true, 5000);
+    out.on('connect', () => { if (rossErr.t) addLog(`RossTalk: connected to ${host}:${port}`); rossErr.t = 0; });
+    out.on('error', (e) => {
+      if (Date.now() - rossErr.t > 30000) addLog(`RossTalk: can't reach ${host}:${port} (${e.code || e.message})`);
+      rossErr.t = Date.now(); rossErr.msg = e.code || e.message;
+      out.destroy();
+    });
+    out.on('close', () => { if (rossOut === out) rossOut = null; });
+    out.on('data', () => {});
+  }
+  rossOut.write(line + '\r\n');
+  return true;
+}
+function startRoss() {
+  if (rossServer) { for (const s of rossClients) s.destroy(); rossClients.clear(); rossServer.close(); rossServer = null; }
+  if (rossOut) { rossOut.destroy(); rossOut = null; }
+  socketProblems.delete('RossTalk');
+  if (!config.rosstalk.listenPort) return;
+  rossServer = net.createServer((sock) => {
+    const src = (sock.remoteAddress || '').replace(/^::ffff:/, '');
+    if (!inNet(src, oscNet) && !ownIps.has(src)) { noteStray('osc', src); sock.destroy(); return; }
+    sock.setNoDelay(true); sock.setKeepAlive(true, 5000);
+    rossClients.add(sock);
+    addLog(`RossTalk: ${src} connected`);
+    let buf = '';
+    sock.on('data', (d) => {
+      buf += d.toString('latin1');
+      if (buf.length > 4096) buf = '';
+      let i;
+      while ((i = buf.search(/[\r\n]/)) >= 0) {
+        const line = buf.slice(0, i).replace(/[^\x20-\x7e]/g, '').trim().slice(0, 256);
+        buf = buf.slice(i + 1);
+        if (!line) continue;
+        stats.osc.in++; stats.osc.last = Date.now();
+        let action = 'blocked';
+        if (allowsPro7()) { action = rossSend(line) ? 'fwd' : 'blocked'; if (action === 'fwd') stats.osc.fwd++; else stats.osc.blocked++; }
+        else stats.osc.blocked++;
+        oscMon.push({ seq: ++oscSeq, t: Date.now(), src, port: 'pro7', address: `RossTalk ${line}`, args: '', action });
+        if (oscMon.length > 300) oscMon.splice(0, oscMon.length - 300);
+      }
+    });
+    const drop = () => { if (rossClients.delete(sock)) addLog(`RossTalk: ${src} left`); };
+    sock.on('close', drop); sock.on('error', drop);
+  });
+  rossServer.on('error', (e) => {
+    addLog(`RossTalk error: ${e.message}`);
+    socketProblems.set('RossTalk', e.code === 'EADDRINUSE' ? `Port ${config.rosstalk.listenPort} is already used by another program` : e.message);
+    stateChanged();
+  });
+  rossServer.listen(config.rosstalk.listenPort, () => { addLog(`RossTalk (Pro7) on :${config.rosstalk.listenPort}${config.rosstalk.forwardHost ? ` → ${config.rosstalk.forwardHost}:${config.rosstalk.forwardPort}` : ' (no forward address set)'}`); });
 }
 
 function startTcp() {
@@ -1445,6 +1520,7 @@ function startWeb() {
         if (changed('osc', ['listenPort', 'resolumeHost', 'resolumePort']) || changed('artnet', ['bindAddress', 'resolumeHost']) || changed('control', ['oscPort'])) { openSockets(); what.push('listening ports'); }
         else if (changed('artnet', ['deskIps'])) deskAllow = new Set(String(config.artnet.deskIps || '').split(',').map((x) => x.trim()).filter(Boolean));
         if (changed('control', ['tcpPort'])) { startTcp(); what.push('Q-SYS/Companion port'); }
+        if (changed('rosstalk', ['listenPort', 'forwardHost', 'forwardPort'])) { startRoss(); what.push('RossTalk'); }
         if (changed('update', ['branch', 'checkMinutes'])) scheduleUpdateChecks();
         if (changed('monitor', ['watch'])) startWatch();
         addLog(`Settings saved${what.length ? ` — restarted ${what.join(' and ')}` : ''}`);
@@ -1475,6 +1551,7 @@ function startWeb() {
 }
 openSockets();
 startTcp();
+startRoss();
 startWeb();
 scheduleUpdateChecks();
 startWatch();
