@@ -51,6 +51,9 @@
   .tgl.on .sw { background:var(--both); } .tgl.on .sw::after { left:19px; }
   .tgl.on.lockc .sw { background:var(--none); }
   .tgl b { display:block; font-size:14px; } .tgl span { display:block; font-size:12.5px; color:var(--dim); }
+  .pi-ip { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding-bottom:16px; margin-bottom:16px; border-bottom:1px solid var(--line); }
+  .pi-ip > span:first-child { font-size:14px; font-weight:600; }
+  #setIp { font-size:16px; padding:7px 14px; }
   .sendto { border:1px solid var(--line); border-radius:10px; overflow:hidden; }
   .st-row { display:grid; grid-template-columns:10px 1fr auto; gap:12px; align-items:center; padding:10px 14px; border-top:1px solid #191919; }
   .st-row:first-child { border-top:none; }
@@ -365,6 +368,7 @@
   <!-- ================= SETTINGS ================= -->
   <div class="page" id="page-settings" style="display:none">
     <section class="card">
+      <div class="pi-ip"><span>This Pi's IP</span><button type="button" class="st-addr" id="setIp">–</button><span class="hint" id="setIpMore" style="margin:0"></span></div>
       <form id="cfg">
         <div class="group">
           <h3>Resolume</h3>
@@ -624,13 +628,16 @@ function renderSendTo(s, so, sa) {
   set('stTcp', `${ip(b.control)}:${c.control.tcpPort}`);
   set('stOsc', `${ip(b.control)}:${c.control.oscPort}`);
   set('stWeb', `http://${ip(b.control)}:${c.web.port}`);
+  set('setIp', main);
+  const others = ifs.filter((i) => i.address !== main).map((i) => `${i.address} (${i.name})`);
+  $('setIpMore').textContent = others.length ? `Also on ${others.join(', ')}` : '';
   $('stP7Dot').className = `dot ${so.last ? 'ok' : ''}`;
   $('stLxDot').className = `dot ${sa.last ? 'ok' : ''}`;
   $('stTcpDot').className = `dot ${s.clients ? 'ok' : ''}`;
   $('stOscDot').className = `dot ${s.stats.control?.lastSource === 'osc' ? 'ok' : ''}`;
   $('stRes').textContent = `In Resolume, turn on OSC input on port ${c.osc.resolumePort} and Art-Net input on ${c.artnet.resolumeHost}.`;
 }
-for (const id of ['stP7', 'stLx', 'stTcp', 'stOsc', 'stWeb']) {
+for (const id of ['stP7', 'stLx', 'stTcp', 'stOsc', 'stWeb', 'setIp']) {
   $(id).onclick = () => {
     const el = $(id), text = el.textContent;
     const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
