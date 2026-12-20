@@ -72,6 +72,30 @@
   select { font-family:inherit; font-size:14px; }
   input:focus, select:focus { outline:none; border-color:var(--lx); }
   input[type=checkbox] { width:auto; accent-color:var(--lx); }
+  .rc-head { display:flex; justify-content:space-between; align-items:center; gap:12px; max-width:560px; }
+  .rc-head p { font-size:12.5px; color:var(--dim); margin:0; }
+  .switch { position:relative; width:42px; height:24px; flex:none; cursor:pointer; }
+  .switch input { position:absolute; opacity:0; }
+  .switch span { position:absolute; inset:0; background:#2a2a2a; border-radius:12px; transition:.15s; }
+  .switch span::after { content:''; position:absolute; left:3px; top:3px; width:18px; height:18px; border-radius:50%; background:#888; transition:.15s; }
+  .switch input:checked + span { background:var(--lx); }
+  .switch input:checked + span::after { left:21px; background:#fff; }
+  #rcBody { margin-top:12px; transition:opacity .15s; }
+  #rcBody.off { opacity:.35; pointer-events:none; }
+  .rc-top { display:flex; gap:16px; align-items:flex-end; flex-wrap:wrap; max-width:560px; }
+  .rc-top label.f { width:120px; }
+  .rc-top label.f:nth-child(2) { width:200px; }
+  .rc-fill { display:flex; gap:6px; margin-top:5px; } .rc-fill input { margin:0; }
+  .rc-status { font-size:12.5px; color:var(--dim); padding-bottom:10px; margin-left:auto; white-space:nowrap; }
+  .rc-table { max-width:560px; margin-top:14px; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .rc-sec { font-size:11.5px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; color:var(--dim); padding:10px 14px 6px; background:#0d0d0d; }
+  .rc-sec span { text-transform:none; letter-spacing:0; font-weight:400; margin-left:6px; }
+  .rc-row { display:grid; grid-template-columns:10px 1fr 80px 56px; gap:12px; align-items:center; padding:7px 14px; border-top:1px solid #191919; }
+  .rc-row i { width:8px; height:8px; border-radius:50%; background:#666; }
+  .rc-row b { font-weight:500; font-size:14px; }
+  .rc-row input { padding:6px 8px; text-align:center; }
+  .rc-row em { font:12px ui-monospace, monospace; color:var(--dim); text-align:right; font-style:normal; }
+  .rc-row em.on { color:#000; background:var(--both); border-radius:6px; padding:2px 0; text-align:center; font-weight:600; }
   .check { display:flex; gap:8px; align-items:center; font-size:14px; margin-top:10px; cursor:pointer; }
   table { width:100%; border-collapse:collapse; font:12.5px ui-monospace, monospace; }
   th { text-align:left; color:var(--dim); font:500 12px -apple-system, system-ui, sans-serif; padding:6px 8px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--card); }
@@ -354,22 +378,40 @@
 
         <div class="group">
           <h3>Lighting desk</h3>
-          <p>The desk sends Art-Net to the Pi on port 6454 (fixed by Art-Net).</p>
-          <label class="check"><input type="checkbox" id="rcDmxOn"> Let the desk switch control with a DMX channel</label>
-          <div class="fields" id="rcFields" style="margin-top:10px">
-            <label class="f">Universe<input id="rcUni" type="number" min="0" max="32767"></label>
-            <label class="f">Channel<input id="rcCh" type="number" min="1" max="512"></label>
-            <label class="f">Right now<input id="rcLive" disabled style="color:var(--text)"></label>
+          <p>Art-Net in on port 6454.</p>
+          <div class="fields">
+            <label class="f">Desk IPs<input name="artnet.deskIps" placeholder="Any desk"></label>
           </div>
-          <div class="hint">Channel value: <b>0–49</b> no change · <b>50–99</b> ProPresenter · <b>100–149</b> Lighting · <b>150–199</b> Both · <b>200–255</b> Nobody. Park it at 0.</div>
-          <label class="check"><input type="checkbox" name="artnet.passControlUniverse"> Also send that universe on to Resolume</label>
-          <div class="fields" style="margin-top:12px">
-            <label class="f">Only accept Art-Net from these desk IPs (optional)<input name="artnet.deskIps" placeholder="leave empty to accept any desk"></label>
-          </div>
-          <div class="hint">Separate several IPs with commas, e.g. a main and a backup desk. Art-Net from Resolume itself is always ignored, so its pixel-map output can't loop back in.</div>
+          <div class="hint">Optional. Comma-separate a main and backup desk.</div>
           <details style="margin-top:12px"><summary>Advanced</summary>
             <div class="fields" style="margin-top:10px"><label class="f">Listen address when no DMX VLAN is set<input name="artnet.bindAddress"></label></div>
           </details>
+        </div>
+
+        <div class="group">
+          <div class="rc-head">
+            <div><h3>Desk control</h3><p>Run the arbiter from desk channels.</p></div>
+            <label class="switch"><input type="checkbox" id="rcDmxOn"><span></span></label>
+          </div>
+          <div id="rcBody">
+            <div class="rc-top">
+              <label class="f">Universe<input id="rcUni" type="number" min="0" max="32767"></label>
+              <label class="f">Number in a row from<span class="rc-fill"><input id="rcStart" type="number" min="1" max="507" placeholder="1"><button type="button" class="btn sm" id="rcFill">Fill</button></span></label>
+              <span class="rc-status" id="rcStatus"></span>
+            </div>
+            <div class="rc-table">
+              <div class="rc-sec">Switch control <span>fires when the channel goes to full</span></div>
+              <div class="rc-row" data-f="pro7"><i style="background:var(--pro7)"></i><b>ProPresenter</b><input type="number" min="1" max="512" placeholder="—"><em></em></div>
+              <div class="rc-row" data-f="lighting"><i style="background:var(--lx)"></i><b>Lighting</b><input type="number" min="1" max="512" placeholder="—"><em></em></div>
+              <div class="rc-row" data-f="both"><i style="background:var(--both)"></i><b>Both</b><input type="number" min="1" max="512" placeholder="—"><em></em></div>
+              <div class="rc-row" data-f="none"><i style="background:var(--none)"></i><b>Nobody</b><input type="number" min="1" max="512" placeholder="—"><em></em></div>
+              <div class="rc-sec">Hold <span>on while the channel is at full</span></div>
+              <div class="rc-row" data-f="lock"><i></i><b>Lock</b><input type="number" min="1" max="512" placeholder="—"><em></em></div>
+              <div class="rc-row" data-f="wait"><i></i><b>Wait for desk change</b><input type="number" min="1" max="512" placeholder="—"><em></em></div>
+            </div>
+            <div class="hint">Patch as non-dim channels. Clear a box to leave that function off the desk.</div>
+            <label class="check"><input type="checkbox" name="artnet.passControlUniverse"> Also send this universe on to Resolume</label>
+          </div>
         </div>
 
         <div class="group">
@@ -713,19 +755,19 @@ async function pollMonitor() {
       if (!m.data) $('dmxTitle').textContent = '';
       else {
         const ctlU = cfgCache?.artnet?.controlEnabled ? Number(cfgCache.artnet.controlUniverse) : -1;
-        const ctlCh = Number(cfgCache?.artnet?.controlChannel);
+        const ctlChs = Object.values(cfgCache?.artnet?.controlChannels || {}).filter(Boolean);
         const isCtl = selUni === ctlU;
         trackText(selUni, m.data);
         if (artMode === 'text') {
-          $('dmxTitle').textContent = `Universe ${selUni} — channels above 0` + (isCtl ? ` · control channel is ${ctlCh}` : '');
+          $('dmxTitle').textContent = `Universe ${selUni} — channels above 0` + (isCtl ? ` · control channels ${ctlChs.join(', ')}` : '');
           renderText();
         } else {
-          $('dmxTitle').textContent = `Universe ${selUni} — hover a cell for its channel number` + (isCtl ? ` · the outlined cell is the control channel (${ctlCh})` : '');
+          $('dmxTitle').textContent = `Universe ${selUni} — hover a cell for its channel number` + (isCtl ? ` · outlined cells are desk control channels` : '');
           for (let i = 0; i < 512; i++) {
             const v = m.data[i] ?? 0, c = dmxCells[i];
             c.firstChild.style.height = `${(v / 255) * 100}%`;
             c.lastChild.textContent = v;
-            c.classList.toggle('ch', isCtl && i + 1 === ctlCh);
+            c.classList.toggle('ch', isCtl && ctlChs.includes(i + 1));
           }
         }
       }
@@ -833,22 +875,35 @@ function renderNetworkStatus(n) {
 }
 
 // ---------- settings ----------
+const RC_FUNCS = ['pro7', 'lighting', 'both', 'none', 'lock', 'wait'];
+const rcInput = (f) => document.querySelector(`.rc-row[data-f=${f}] input`);
 function fillRemote(c) {
   $('rcDmxOn').checked = !!c.artnet.controlEnabled;
   $('rcUni').value = c.artnet.controlUniverse;
-  $('rcCh').value = c.artnet.controlChannel;
+  for (const f of RC_FUNCS) rcInput(f).value = c.artnet.controlChannels[f] || '';
   syncRcFields();
 }
-function syncRcFields() {
-  const on = $('rcDmxOn').checked;
-  $('rcFields').style.opacity = on ? 1 : .4;
-  $('rcUni').disabled = $('rcCh').disabled = !on;
+function readRemoteChannels() {
+  const out = {};
+  for (const f of RC_FUNCS) out[f] = Number(rcInput(f).value) || 0;
+  return out;
 }
+function syncRcFields() { $('rcBody').classList.toggle('off', !$('rcDmxOn').checked); }
 $('rcDmxOn').onchange = syncRcFields;
+$('rcFill').onclick = () => {
+  const start = Number($('rcStart').value) || 1;
+  if (start < 1 || start > 507) return;
+  RC_FUNCS.forEach((f, i) => { rcInput(f).value = start + i; });
+};
 function renderRemote(d) {
-  if (!d.enabled) { $('rcLive').value = 'off'; return; }
-  if (d.value === null) { $('rcLive').value = 'nothing received yet'; return; }
-  $('rcLive').value = `${d.value} → ${d.request ? NAMES[d.request] : 'no change'}`;
+  $('rcStatus').innerHTML = !d.enabled ? '' : d.live ? '<span class="good">● Receiving</span>' : 'Nothing from the desk yet';
+  for (const f of RC_FUNCS) {
+    const em = document.querySelector(`.rc-row[data-f=${f}] em`);
+    const v = d.enabled && d.live ? d.values?.[f] : null;
+    const on = v != null && d.on?.[f];
+    em.className = on ? 'on' : '';
+    em.textContent = v == null ? '' : on ? 'ON' : Math.round(v / 2.55) + '%';
+  }
 }
 
 async function loadConfig() {
@@ -864,7 +919,7 @@ $('cfg').onsubmit = async (e) => {
   e.preventDefault();
   // Only send fields this person actually changed (compared with what the page loaded),
   // so two people editing different settings at the same time can't undo each other.
-  const all = { 'artnet.controlEnabled': $('rcDmxOn').checked, 'artnet.controlUniverse': Number($('rcUni').value), 'artnet.controlChannel': Number($('rcCh').value) };
+  const all = { 'artnet.controlEnabled': $('rcDmxOn').checked, 'artnet.controlUniverse': Number($('rcUni').value), 'artnet.controlChannels': readRemoteChannels() };
   for (const el of e.target.elements) {
     if (!el.name) continue;
     all[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value.trim();
@@ -872,7 +927,7 @@ $('cfg').onsubmit = async (e) => {
   const body = {};
   for (const [name, v] of Object.entries(all)) {
     const [g, k] = name.split('.');
-    if (cfgCache && cfgCache[g] && cfgCache[g][k] === v) continue;
+    if (cfgCache && cfgCache[g] && JSON.stringify(cfgCache[g][k]) === JSON.stringify(v)) continue;
     (body[g] ??= {})[k] = v;
   }
   if (!Object.keys(body).length) { $('cfgMsg').textContent = 'Nothing changed'; $('cfgMsg').style.color = ''; return; }

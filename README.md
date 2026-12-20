@@ -20,9 +20,9 @@ PRO7 · LIGHTING · BOTH · NONE
 | Companion | TCP :7200, companion-module-resolume-arbiter | no |
 | HTTP | GET /api/owner/pro7, /api/lock/toggle, POST /api/owner {"owner":"BOTH"} | no |
 | OSC | /arbiter/owner/pro7 etc. on the OSC control port (7100) **or the Pro7 port (7001)** | yes |
-| DMX | control universe/channel (set in web UI) | yes |
+| DMX | one channel per function (Settings → Desk control) | owner channels yes |
 
-DMX control channel: 0–49 no change · 50–99 Pro7 · 100–149 Lighting · 150–199 Both · 200–255 Nobody.
+DMX desk control: one non-dim channel per function (ProPresenter, Lighting, Both, Nobody, Lock, Wait). Owner channels switch when they go to full; Lock and Wait are on while their channel is at full. On above 60 %, off below 40 %. Levels already up when the desk appears never trigger anything.
 Lock is for stopping Pro7 or the desk from grabbing control themselves; operator surfaces still work.
 
 ## TCP protocol (:7200, lines end in CRLF)

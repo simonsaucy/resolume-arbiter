@@ -32,6 +32,9 @@ try {
 } catch {}
 try { rolledBackNote = fs.readFileSync(ROLLED_BACK, 'utf8'); fs.unlinkSync(ROLLED_BACK); } catch {}
 const OWNERS = ['PRO7', 'LIGHTING', 'BOTH', 'NONE'];
+const DMX_FUNCS = ['pro7', 'lighting', 'both', 'none', 'lock', 'wait'];
+const DMX_OWNER = { pro7: 'PRO7', lighting: 'LIGHTING', both: 'BOTH', none: 'NONE' };
+const DMX_LABEL = { pro7: 'ProPresenter', lighting: 'Lighting', both: 'Both', none: 'Nobody', lock: 'Lock', wait: 'Wait for desk change' };
 
 const DEFAULTS = {
   web: { port: 8080 },
@@ -49,9 +52,10 @@ const DEFAULTS = {
   artnet: {
     bindAddress: '0.0.0.0',    // or the Pi's Art-Net VLAN IP
     resolumeHost: '2.0.0.20',  // Resolume's Art-Net input IP
-    controlEnabled: false,     // let the desk switch control with a DMX channel
+    controlEnabled: false,     // let the desk run the arbiter from DMX channels
     controlUniverse: 0,        // Art-Net port-address (Net/Sub/Uni as one number)
-    controlChannel: 512,       // 1-512
+    // one non-dim channel per function, 0 = not used. Full = on, zero = off.
+    controlChannels: { pro7: 1, lighting: 2, both: 3, none: 4, lock: 5, wait: 6 },
     passControlUniverse: false,
     deskIps: '',               // optional: only accept Art-Net from these IPs (comma separated)
   },
@@ -140,7 +144,15 @@ function validateConfig(c) {
   if (!isIp(c.artnet.bindAddress)) return 'Art-Net bind address must be an IP address (0.0.0.0 = all)';
   if (typeof c.artnet.deskIps !== 'string' || c.artnet.deskIps.split(',').map((x) => x.trim()).filter(Boolean).some((x) => !isIp(x))) return 'Desk IPs must be IP addresses separated by commas';
   if (!Number.isInteger(c.artnet.controlUniverse) || c.artnet.controlUniverse < 0 || c.artnet.controlUniverse > 32767) return 'DMX control universe must be 0–32767';
-  if (!Number.isInteger(c.artnet.controlChannel) || c.artnet.controlChannel < 1 || c.artnet.controlChannel > 512) return 'DMX control channel must be 1–512';
+  {
+    const used = [];
+    for (const f of DMX_FUNCS) {
+      const ch = c.artnet.controlChannels[f];
+      if (!Number.isInteger(ch) || ch < 0 || ch > 512) return `DMX channel for ${DMX_LABEL[f]} must be 1–512 (or blank for not used)`;
+      if (ch && used.includes(ch)) return `DMX channel ${ch} is used for two functions`;
+      if (ch) used.push(ch);
+    }
+  }
   const ports = [c.osc.listenPort, c.control.oscPort, c.control.tcpPort, c.web.port];
   if (new Set(ports.slice(0, 2)).size < 2) return 'Pro7 OSC port and OSC control port must be different';
   if (c.control.tcpPort === c.web.port) return 'TCP control port and web port must be different';
@@ -181,8 +193,7 @@ let lastCounts = { osc: 0, artnet: 0 };
 const lastDmx = new Map();   // universe -> Buffer (latest from desk)
 const lastSeen = new Map();  // universe -> ms timestamp
 const gated = new Map();     // universe -> Buffer snapshot (held until desk changes)
-let lastControlRange = null, pendingRange = null, settleTimer = null;
-const dmxControl = { value: null, request: null, last: 0 };
+const dmxControl = { values: {}, on: {}, seen: {}, last: 0 };
 let log = [];
 
 // ---------- monitor buffers ----------
@@ -252,6 +263,15 @@ function setOwner(owner, source) {
   stats.control.last = Date.now();
   stats.control.lastSource = source;
   addLog(`Owner → ${owner} (${source})`);
+  saveConfig();
+  stateChanged();
+  return { ok: true };
+}
+
+function setWait(on, source) {
+  config.state.waitForChange = !!on;
+  if (!on) gated.clear();
+  addLog(`Wait for desk change ${on ? 'on' : 'off'} (${source})`);
   saveConfig();
   stateChanged();
   return { ok: true };
@@ -360,12 +380,28 @@ function handleControlOsc(msg) {
   if (a === '/arbiter/state') return sendFeedback();
 }
 
-function dmxRange(value) {
-  if (value < 50) return null;       // 0-49: no request (desk at zero never grabs control)
-  if (value < 100) return 'PRO7';    // 50-99
-  if (value < 150) return 'LIGHTING';// 100-149
-  if (value < 200) return 'BOTH';    // 150-199
-  return 'NONE';                     // 200-255
+// Desk control: each function has its own channel, used like a switch.
+// On above 60%, off below 40% (the gap stops a fader parked near half from flickering).
+// Owner channels act when they go on. Lock and Wait follow the channel: on = on, off = off.
+// Only changes count: when the desk first appears (or comes back after 5 s of silence) its
+// current levels are taken as the starting point, so a reboot never flips anything.
+function handleDmxControl(data, len) {
+  const now = Date.now();
+  const fresh = now - dmxControl.last > 5000;
+  dmxControl.last = now;
+  for (const f of DMX_FUNCS) {
+    const ch = config.artnet.controlChannels[f];
+    if (!ch || ch > len) { dmxControl.values[f] = null; dmxControl.on[f] = false; continue; }
+    const v = data[ch - 1];
+    const was = dmxControl.on[f];
+    const on = v >= 153 ? true : v <= 102 ? false : !!was;
+    dmxControl.values[f] = v; dmxControl.on[f] = on;
+    if (fresh || dmxControl.seen[f] !== ch) { dmxControl.seen[f] = ch; continue; } // starting point only
+    if (on === !!was) continue;
+    if (f === 'lock') { if (on !== config.state.locked) setLock(on, 'desk'); }
+    else if (f === 'wait') { if (on !== config.state.waitForChange) setWait(on, 'desk'); }
+    else if (on) setOwner(DMX_OWNER[f], 'dmx');
+  }
 }
 
 function handleArtnet(buf, rinfo) {
@@ -396,20 +432,7 @@ function handleArtnet(buf, rinfo) {
   const mdata = Buffer.from(data);
   // DMX control channel
   if (config.artnet.controlEnabled && universe === config.artnet.controlUniverse) {
-    const ch = config.artnet.controlChannel;
-    if (ch >= 1 && ch <= len) {
-      const range = dmxRange(data[ch - 1]);
-      dmxControl.value = data[ch - 1]; dmxControl.request = range; dmxControl.last = Date.now();
-      if (range !== pendingRange) {
-        pendingRange = range;
-        clearTimeout(settleTimer);
-        settleTimer = setTimeout(() => {
-          if (pendingRange === lastControlRange) return;
-          lastControlRange = pendingRange;
-          if (pendingRange) setOwner(pendingRange, 'dmx');
-        }, 250);
-      }
-    }
+    handleDmxControl(data, len);
     if (!config.artnet.passControlUniverse) return monitorArtnet(universe, rinfo, mdata, 'control');
   }
 
@@ -973,7 +996,7 @@ function publicState() {
     waitForChange: config.state.waitForChange,
     heldUniverses: [...gated.keys()],
     problems: currentProblems(),
-    dmxControl: { ...dmxControl, enabled: !!config.artnet.controlEnabled },
+    dmxControl: { enabled: !!config.artnet.controlEnabled, live: Date.now() - dmxControl.last < 5000, values: dmxControl.values, on: dmxControl.on },
     stats,
     log,
   };
