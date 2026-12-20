@@ -5,7 +5,7 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 if ! command -v node >/dev/null; then apt-get update && apt-get install -y nodejs git; fi
-git config --global --add safe.directory "$DIR"
+git config --system --get-all safe.directory | grep -qx "$DIR" || git config --system --add safe.directory "$DIR"
 sed "s#/opt/resolume-arbiter#$DIR#g" "$DIR/resolume-arbiter.service" > /etc/systemd/system/resolume-arbiter.service
 systemctl daemon-reload
 systemctl enable --now resolume-arbiter

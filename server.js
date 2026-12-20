@@ -146,7 +146,7 @@ function validateConfig(c) {
   if (c.control.tcpPort === c.web.port) return 'TCP control port and web port must be different';
   if (ports.includes(6454)) return 'Port 6454 is reserved for Art-Net';
   if (!/^[\w./-]{1,100}$/.test(c.update.branch || '')) return 'Update branch name is not valid';
-  if (!(Number(c.update.checkMinutes) >= 0)) return 'Update check minutes must be 0 or more';
+  if (!(Number(c.update.checkMinutes) >= 0) || Number(c.update.checkMinutes) > 1440) return 'Update check minutes must be 0–1440 (0 = off, 1440 = once a day)';
   return null;
 }
 
@@ -223,6 +223,7 @@ function addLog(msg) {
   console.log(`${new Date().toISOString()}  ${msg}`);
 }
 
+let lockedLogAt = 0;
 const allowsPro7 = () => config.state.owner === 'PRO7' || config.state.owner === 'BOTH';
 const allowsLighting = () => config.state.owner === 'LIGHTING' || config.state.owner === 'BOTH';
 
@@ -233,7 +234,8 @@ function setOwner(owner, source) {
   if (!OWNERS.includes(owner)) return { ok: false, error: `unknown owner "${owner}"` };
   const remote = source === 'osc' || source === 'dmx';
   if (remote && config.state.locked) {
-    addLog(`Ignored ${owner} from ${source} (locked)`);
+    const now = Date.now();
+    if (now - lockedLogAt > 1000) { lockedLogAt = now; addLog(`Ignored ${owner} from ${source} (locked)`); }
     return { ok: false, error: 'locked' };
   }
   if (owner === config.state.owner) return { ok: true };
@@ -328,13 +330,19 @@ function refreshOwnIps() {
   ownIps = new Set(['127.0.0.1']);
   for (const addrs of Object.values(os.networkInterfaces())) for (const a of addrs || []) if (a.family === 'IPv4') ownIps.add(a.address);
 }
-let bindRetry;
+const retryTimers = new Set();
 
+let feedbackErrAt = 0;
 function sendFeedback() {
   const { feedbackHost, feedbackPort } = config.control;
   if (!feedbackHost || !feedbackPort || !controlIn) return;
-  controlIn.send(encodeOsc('/arbiter/owner', [config.state.owner]), feedbackPort, feedbackHost);
-  controlIn.send(encodeOsc('/arbiter/locked', [config.state.locked ? 1 : 0]), feedbackPort, feedbackHost);
+  const done = (err) => {
+    if (!err) return;
+    const now = Date.now();
+    if (now - feedbackErrAt > 30000) { feedbackErrAt = now; addLog(`Can't send OSC feedback to ${feedbackHost}:${feedbackPort} (${err.code || err.message})`); }
+  };
+  controlIn.send(encodeOsc('/arbiter/owner', [config.state.owner]), feedbackPort, feedbackHost, done);
+  controlIn.send(encodeOsc('/arbiter/locked', [config.state.locked ? 1 : 0]), feedbackPort, feedbackHost, done);
 }
 
 function handleControlOsc(msg) {
@@ -423,7 +431,8 @@ function handleArtnet(buf, rinfo) {
 }
 
 function closeSockets() {
-  clearTimeout(bindRetry);
+  for (const t of retryTimers) clearTimeout(t);
+  retryTimers.clear();
   for (const s of [oscIn, oscOut, controlIn, artnet, artnetOut]) { try { s && s.close(); } catch {} }
   oscIn = oscOut = controlIn = artnet = artnetOut = null;
 }
@@ -505,7 +514,7 @@ function bindings() {
 
 const socketProblems = new Map(); // name -> message, shown on the dashboard
 
-function bindUdp(name, port, address, onMsg) {
+function bindUdp(name, port, address, onMsg, assign) {
   const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
   if (onMsg) s.on('message', onMsg);
   s.on('listening', () => { if (socketProblems.delete(name)) stateChanged(); });
@@ -514,9 +523,10 @@ function bindUdp(name, port, address, onMsg) {
     socketProblems.set(name, e.code === 'EADDRINUSE' ? `Port ${port} is already used by another program`
       : e.code === 'EADDRNOTAVAIL' ? `Address ${address} isn't on this Pi (yet) — retrying` : e.message);
     stateChanged();
-    if (e.code === 'EADDRNOTAVAIL') { // VLAN IP not up yet (boot, or network just changed) — retry
-      clearTimeout(bindRetry);
-      bindRetry = setTimeout(() => { addLog('Retrying socket bind'); openSockets(); }, 5000);
+    if (e.code === 'EADDRNOTAVAIL' && assign) { // address not up yet (boot, cable, VLAN) — retry just this socket
+      try { s.close(); } catch {}
+      const t = setTimeout(() => { retryTimers.delete(t); assign(bindUdp(name, port, address, onMsg, assign)); }, 5000);
+      retryTimers.add(t);
     }
   });
   s.bind(port, address, () => { if (port) addLog(`${name} listening on ${address}:${port}`); });
@@ -530,7 +540,18 @@ function openSockets() {
   oscOut = bindUdp('OSC out', 0, '0.0.0.0');
   oscNet = roleSubnet('osc');
   deskAllow = new Set(String(config.artnet.deskIps || '').split(',').map((x) => x.trim()).filter(Boolean));
-  oscIn = bindUdp('OSC (Pro7)', config.osc.listenPort, oscNet ? '0.0.0.0' : b.osc, (buf, rinfo) => {
+  oscIn = bindUdp('OSC (Pro7)', config.osc.listenPort, oscNet ? '0.0.0.0' : b.osc, onPro7Osc, (s) => { oscIn = s; });
+  controlIn = bindUdp('OSC control', config.control.oscPort, b.control, onControlOsc, (s) => { controlIn = s; });
+  // With a DMX VLAN: listen on all addresses so broadcast Art-Net arrives, and filter by the DMX subnet.
+  dmxNet = dmxSubnet();
+  artnet = bindUdp('Art-Net in', 6454, dmxNet ? '0.0.0.0' : b.dmx, handleArtnet, (s) => { artnet = s; });
+  lastBindings = JSON.stringify(b);
+  // If Resolume's Art-Net input is on a different local network than the desk, send from that interface
+  const outIp = localIpFor(config.artnet.resolumeHost);
+  if (outIp && outIp !== b.dmx && b.dmx !== '0.0.0.0') artnetOut = bindUdp('Art-Net out', 6454, outIp, handleArtnet, (s) => { artnetOut = s; });
+}
+
+function onPro7Osc(buf, rinfo) {
     if (!inNet(rinfo.address, oscNet) && !ownIps.has(rinfo.address)) { strays.osc.t = Date.now(); strays.osc.src = rinfo.address; return; }
     // /arbiter/... from ProPresenter = a control command (works whoever owns control, unless locked); never sent to Resolume
     if (buf.length > 9 && buf.toString('latin1', 0, 9) === '/arbiter/') {
@@ -545,18 +566,11 @@ function openSockets() {
       stats.osc.fwd++;
       monitorOsc(buf, rinfo, 'pro7', 'fwd');
     } else { stats.osc.blocked++; monitorOsc(buf, rinfo, 'pro7', 'blocked'); }
-  });
-  controlIn = bindUdp('OSC control', config.control.oscPort, b.control, (buf, rinfo) => {
-    monitorOsc(buf, rinfo, 'control', 'control');
-    try { parseOsc(buf).forEach(handleControlOsc); } catch (e) { addLog(`Bad control OSC: ${e.message}`); }
-  });
-  // With a DMX VLAN: listen on all addresses so broadcast Art-Net arrives, and filter by the DMX subnet.
-  dmxNet = dmxSubnet();
-  artnet = bindUdp('Art-Net in', 6454, dmxNet ? '0.0.0.0' : b.dmx, handleArtnet);
-  lastBindings = JSON.stringify(b);
-  // If Resolume's Art-Net input is on a different local network than the desk, send from that interface
-  const outIp = localIpFor(config.artnet.resolumeHost);
-  if (outIp && outIp !== b.dmx && b.dmx !== '0.0.0.0') artnetOut = bindUdp('Art-Net out', 6454, outIp, handleArtnet);
+}
+
+function onControlOsc(buf, rinfo) {
+  monitorOsc(buf, rinfo, 'control', 'control');
+  try { parseOsc(buf).forEach(handleControlOsc); } catch (e) { addLog(`Bad control OSC: ${e.message}`); }
 }
 
 // 7. If an interface address changes (DHCP, cable pulled, VLAN came up late), re-bind automatically
@@ -732,12 +746,14 @@ async function systemInfo() {
 
 function jobLog(line) { sys_.job.log.push(...String(line).split('\n').filter(Boolean)); if (sys_.job.log.length > 2000) sys_.job.log.splice(0, 1000); }
 
-function runStreaming(cmd, args) {
+function runStreaming(cmd, args, minutes = 30) {
   return new Promise((resolve) => {
-    const p = require('child_process').spawn(cmd, args, { env: GIT_ENV });
+    // stdin closed: if anything ever asks a question it gets an immediate "no answer" instead of hanging forever
+    const p = require('child_process').spawn(cmd, args, { env: GIT_ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+    const kill = setTimeout(() => { jobLog(`Stopped: took longer than ${minutes} minutes.`); p.kill('SIGTERM'); }, minutes * 60000);
     p.stdout.on('data', (d) => jobLog(d)); p.stderr.on('data', (d) => jobLog(d));
-    p.on('error', (e) => { jobLog(e.message); resolve(1); });
-    p.on('close', (code) => resolve(code));
+    p.on('error', (e) => { clearTimeout(kill); jobLog(e.message); resolve(1); });
+    p.on('close', (code) => { clearTimeout(kill); resolve(code === null ? 1 : code); });
   });
 }
 
@@ -754,6 +770,7 @@ async function moveToNvme() {
     try {
       if (!info.rpiClone) {
         jobLog('Downloading rpi-clone…');
+        fs.rmSync('/opt/rpi-clone', { recursive: true, force: true }); // a half-finished earlier download would block the clone
         if ((await runStreaming('git', ['clone', '-q', 'https://github.com/geerlingguy/rpi-clone.git', '/opt/rpi-clone'])) !== 0 ||
             (await runStreaming('cp', ['/opt/rpi-clone/rpi-clone', '/opt/rpi-clone/rpi-clone-setup', '/usr/local/sbin/'])) !== 0) {
           throw new Error('Could not download rpi-clone — the Pi needs internet for this step.');
@@ -807,6 +824,7 @@ async function connectGithub(url) {
   try {
     await git(['ls-remote', '--heads', 'origin']);
   } catch (e) {
+    if (/^https:/.test(url) && /sign-in/.test(e.message)) return { ok: false, error: 'That repo needs a sign-in. Use its SSH address instead (green Code button → SSH, starts with git@github.com:) and add the key above as a Deploy key.' };
     return { ok: false, error: /Permission denied|publickey/.test(e.message) || /sign-in/.test(e.message)
       ? "GitHub refused the Pi's key. Add the key above as a Deploy key on the repo, then try again."
       : `Couldn't reach the repo: ${e.message}` };
@@ -883,6 +901,7 @@ async function installUpdate() {
     await git(['fetch', '--quiet', 'origin', config.update.branch]);
     await git(['merge', '--ff-only', `origin/${config.update.branch}`]);
     moved = (await git(['rev-parse', 'HEAD'])) !== from;
+    if (!moved) { update.installing = false; update.available = false; stateChanged(); return { ok: true, note: 'Already up to date' }; }
     // Make sure the new code at least parses before restarting into it
     await new Promise((resolve, reject) => execFile(process.execPath, ['--check', path.join(__dirname, 'server.js')], { timeout: 20000 },
       (e, o, err) => e ? reject(new Error(`the new version has an error: ${String(err).split('\n').find((l) => /Error/.test(l)) || e.message}`)) : resolve()));
@@ -949,6 +968,7 @@ function sseSend(payload) {
   }
 }
 
+let stateQueued = false;
 function stateChanged() {
   if (stateQueued) return;
   stateQueued = true;
@@ -959,7 +979,6 @@ function stateChanged() {
     tcpBroadcast();
   });
 }
-let stateQueued = false;
 
 
 // ---------- TCP control/feedback (Q-SYS, Companion) ----------
@@ -991,11 +1010,12 @@ function handleTcpLine(sock, line) {
   let r = { ok: true };
   if (!c) return;
   if (c === 'OWNER') r = setOwner(a, 'tcp');
-  else if (c === 'LOCK') r = setLock(a === 'TOGGLE' ? !config.state.locked : a === '1' || a === 'ON', 'tcp');
-  else if (c === 'WAIT') {
-    config.state.waitForChange = a === '1' || a === 'ON';
-    if (!config.state.waitForChange) gated.clear();
-    saveConfig(); stateChanged();
+  else if (c === 'LOCK' || c === 'WAIT') {
+    const cur = c === 'LOCK' ? config.state.locked : config.state.waitForChange;
+    const v = a === 'TOGGLE' ? !cur : ['1', 'ON', 'TRUE', 'YES'].includes(a) ? true : ['0', 'OFF', 'FALSE', 'NO'].includes(a) ? false : null;
+    if (v === null) r = { ok: false, error: `${c} needs 1, 0 or TOGGLE` };
+    else if (c === 'LOCK') r = setLock(v, 'tcp');
+    else { config.state.waitForChange = v; if (!v) gated.clear(); saveConfig(); stateChanged(); }
   } else if (c === 'STATE') { sock.write(tcpStateLines()); return; }
   else if (c === 'PING') { sock.write('PONG\r\n'); return; }
   else r = { ok: false, error: `unknown command ${c}` };
@@ -1075,8 +1095,10 @@ function startWeb() {
       return res.end();
     }
     if (p === '/' || p === '/index.html') {
+      const page = path.join(__dirname, 'public', 'index.html');
+      if (!fs.existsSync(page)) { res.writeHead(500, { 'Content-Type': 'text/plain' }); return res.end('Dashboard file missing (public/index.html). Reinstall or roll back the last update.'); }
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      return fs.createReadStream(path.join(__dirname, 'public', 'index.html')).pipe(res);
+      return fs.createReadStream(page).on('error', () => res.destroy()).pipe(res);
     }
     if (p === '/api/state') return json(res, 200, publicState());
     if (p === '/api/monitor') {
@@ -1139,12 +1161,16 @@ function startWeb() {
         const next = deepMerge(config, rest);
         const bad = validateConfig(next);
         if (bad) return json(res, 400, { ok: false, error: bad });
+        const before = config;
         config = next;
         saveConfig();
-        addLog('Settings saved — sockets restarted');
-        openSockets();
-        startTcp();
-        scheduleUpdateChecks();
+        const changed = (g, keys) => keys.some((k) => before[g][k] !== config[g][k]);
+        const what = [];
+        if (changed('osc', ['listenPort', 'resolumeHost', 'resolumePort']) || changed('artnet', ['bindAddress', 'resolumeHost']) || changed('control', ['oscPort'])) { openSockets(); what.push('listening ports'); }
+        else if (changed('artnet', ['deskIps'])) deskAllow = new Set(String(config.artnet.deskIps || '').split(',').map((x) => x.trim()).filter(Boolean));
+        if (changed('control', ['tcpPort'])) { startTcp(); what.push('Q-SYS/Companion port'); }
+        if (changed('update', ['branch', 'checkMinutes'])) scheduleUpdateChecks();
+        addLog(`Settings saved${what.length ? ` — restarted ${what.join(' and ')}` : ''}`);
         if (config.web.port !== oldWebPort) addLog(`Web port changes to ${config.web.port} after restart`);
         return json(res, 200, { ok: true, config });
       }
