@@ -143,13 +143,19 @@
   .check { display:flex; gap:9px; align-items:center; font-size:13.5px; margin-top:12px; cursor:pointer; }
   details summary { cursor:pointer; color:var(--dim); font-size:13px; font-weight:500; user-select:none; }
   details summary:hover { color:var(--text); }
-  .prob { display:flex; align-items:flex-start; gap:12px; }
+  td.devname { font-family:var(--sans); font-size:13px; max-width:340px; }
+  .nm { color:var(--text); font-weight:600; }
+  .dim { color:var(--dim); }
+  .linkbtn { background:none; border:0; padding:0 0 0 6px; color:var(--blue); font:500 12px var(--sans); cursor:pointer; }
+  .linkbtn:hover { text-decoration:underline; }
+  .nameIn { width:100%; min-width:180px; background:var(--card2); border:1px solid var(--blue); border-radius:8px; color:var(--text); font:13px var(--sans); padding:5px 8px; }
+ align-items:flex-start; gap:12px; }
   .prob > div { flex:1; }
   .btn.sm { padding:4px 12px; font-size:12px; min-height:0; flex:none; }
   .hidden-warn { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin:10px 0 4px; }
   #hiddenList { display:flex; gap:8px; flex-wrap:wrap; }
   .hw-chip { display:inline-flex; align-items:center; gap:8px; background:var(--card2, #2c2c2e); border-radius:999px; padding:4px 6px 4px 12px; font:13px 'Geist Mono', ui-monospace, monospace; color:var(--text); }
-  .hw-chip button { background:none; border:0; color:var(--pro7, #0a84ff); font:600 12px -apple-system, system-ui, sans-serif; cursor:pointer; padding:2px 6px; }
+  .hw-chip button { background:none; border:0; color:var(--blue); font:600 12px -apple-system, system-ui, sans-serif; cursor:pointer; padding:2px 6px; }
   .savebar { position:sticky; bottom:0; z-index:4; display:flex; align-items:center; gap:12px; margin:18px -20px -18px; padding:12px 20px;
              background:rgba(28,28,30,0.94); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); border-top:0.5px solid var(--line); border-radius:0 0 var(--r-xl) var(--r-xl); }
 
@@ -414,7 +420,7 @@
 
     <section class="card">
       <div class="row" style="justify-content:space-between">
-        <div><h2 style="margin:0;font-size:15px">Art-Net devices</h2><div class="hint" style="margin:2px 0 0">Every Art-Net device that answers a scan: desks, nodes, media servers.</div></div>
+        <div><h2 style="margin:0;font-size:15px">Art-Net devices</h2><div class="hint" style="margin:2px 0 0">Every Art-Net device that answers a scan: desks, nodes, media servers. Click <b>Name it</b> to label one that has no name.</div><div class="hint bad" id="devMsg" style="margin:2px 0 0"></div></div>
         <button class="btn" id="artScan">Scan</button>
       </div>
       <div class="scroll" style="max-height:260px;margin-top:10px">
@@ -912,6 +918,34 @@ function renderText() {
   $('utList').innerHTML = rows;
 }
 
+const ipName = (ip) => (state && state.deviceNames && state.deviceNames[ip]) || '';
+// put names on every IP in a string like "10.0.0.12 → 10.255.255.255"
+const named = (txt) => esc(txt).replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, (ip) => ipName(ip) ? `<span class="nm" title="${ip}">${esc(ipName(ip))}</span>` : ip);
+let editingIp = null;
+function devNameCell(d) {
+  const own = ipName(d.ip), auto = d.name || d.longName;
+  const shown = own ? `<span class="nm">${esc(own)}</span>${auto ? ` <span class="dim">${esc(auto)}</span>` : ''}`
+    : auto ? esc(auto) : '<span class="dim">No name</span>';
+  return `<td class="devname" title="${esc(d.longName || '')}">${shown} <button class="linkbtn" data-name="${esc(d.ip)}">${own ? 'Rename' : 'Name it'}</button></td>`;
+}
+function editName(ip) {
+  const td = document.querySelector(`#devRows button[data-name="${CSS.escape(ip)}"]`)?.closest('td');
+  if (!td) return;
+  editingIp = ip;
+  td.innerHTML = `<input class="nameIn" maxlength="40" placeholder="e.g. FOH lighting laptop" value="${esc(ipName(ip))}">`;
+  const inp = td.querySelector('input'); inp.focus(); inp.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return; done = true;
+    if (save && inp.value.trim() !== ipName(ip)) { const r = await post('/api/names', { ip, name: inp.value }); if (!r.ok) alertMsg(r.error); }
+    editingIp = null;
+  };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); };
+  inp.onblur = () => finish(true);
+}
+function alertMsg(m) { const el = $('devMsg'); if (el) { el.textContent = m || ''; setTimeout(() => { el.textContent = ''; }, 4000); } }
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-name]'); if (b) editName(b.dataset.name); });
+
 function ago(ms) { return ms < 1500 ? '<span style="color:var(--both)">now</span>' : `<span style="color:var(--dim)">${Math.round(ms / 1000)}s ago</span>`; }
 
 async function pollMonitor() {
@@ -928,7 +962,7 @@ async function pollMonitor() {
                     ...watching.map((w) => ({ ...w, sel: w.key === selKey, attr: `data-k="${esc(w.key)}"` }))];
       $('uniRows').innerHTML = rows.length ? rows.map((u) =>
         `<tr ${u.attr} class="${u.sel ? 'sel' : ''}"><td>${u.universe}</td><td>${u.net}.${u.subnet}.${u.uni}</td>` +
-        `<td>${esc(u.src)}</td><td>${u.pps}</td><td>${tag(u.status, true)}</td><td>${ago(u.age)}</td></tr>`).join('')
+        `<td>${named(u.src)}</td><td>${u.pps}</td><td>${tag(u.status, true)}</td><td>${ago(u.age)}</td></tr>`).join('')
         : '<tr><td colspan="6" style="color:var(--dim)">Nothing received yet</td></tr>';
       document.querySelectorAll('#uniRows tr[data-u]').forEach((tr) => tr.onclick = () => { selUni = Number(tr.dataset.u); selKey = null; });
       document.querySelectorAll('#uniRows tr[data-k]').forEach((tr) => tr.onclick = () => { selKey = tr.dataset.k; });
@@ -938,7 +972,7 @@ async function pollMonitor() {
         : w.error ? `<span class="bad">${esc(w.error)}</span>`
         : w.running ? (watching.length ? `<span class="good">● Watching</span> · ${watching.length} stream${watching.length === 1 ? '' : 's'} passing` : '<span class="good">● Watching</span> · nothing passing yet. Check the switch\'s port mirroring.') : 'Starting…';
       const devs = m.devices || [];
-      if (devs.length) $('devRows').innerHTML = devs.map((d) => `<tr><td style="font-family:var(--sans)" title="${esc(d.longName)}">${esc(d.name || d.longName || '—')}</td><td>${esc(d.ip)}</td>` +
+      if (devs.length && !editingIp) $('devRows').innerHTML = devs.map((d) => `<tr>${devNameCell(d)}<td>${esc(d.ip)}</td>` +
         `<td>${d.outputs.join(', ') || '—'}</td><td>${d.inputs.join(', ') || '—'}</td><td>${esc(d.mac || '—')}</td><td>${ago(d.age)}</td></tr>`).join('');
       $('dmx').style.display = m.data && artMode === 'grid' ? '' : 'none';
       $('dmxText').style.display = m.data && artMode === 'text' ? '' : 'none';

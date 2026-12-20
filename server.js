@@ -38,7 +38,8 @@ const DMX_LABEL = { pro7: 'ProPresenter', lighting: 'Lighting', both: 'Both', no
 
 const DEFAULTS = {
   web: { port: 8080 },
-  hidden: { sources: [] },     // warnings the user cleared, e.g. 'artnet:192.168.109.246'
+  hidden: { sources: [] },
+  names: { devices: [] },      // names you gave Art-Net devices: [{ ip, name }]     // warnings the user cleared, e.g. 'artnet:192.168.109.246'
   osc: {
     listenPort: 7001,          // ProPresenter sends its OSC here instead of to Resolume
     resolumeHost: '10.0.0.20', // Resolume machine (control network)
@@ -136,6 +137,7 @@ const isPort = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
 const isIp = (s) => /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(s || '') && s.split('.').every((o) => +o <= 255);
 
 function validateConfig(c) {
+  if (!Array.isArray(c.names.devices) || !c.names.devices.every((d) => d && isIp(d.ip) && typeof d.name === 'string' && d.name.length <= 40)) return 'Device names list is invalid';
   if (!Array.isArray(c.hidden.sources) || !c.hidden.sources.every((k) => typeof k === 'string')) return 'Hidden warnings list is invalid';
   if (!isPort(c.web.port)) return 'Web port must be 1–65535';
   if (!isPort(c.osc.listenPort)) return 'Pro7 OSC listen port must be 1–65535';
@@ -663,6 +665,18 @@ function noteStray(kind, ip) {
   m.set(ip, Date.now());
 }
 const isHidden = (key) => (config.hidden.sources || []).includes(key);
+const nameOf = (ip) => ((config.names.devices || []).find((d) => d.ip === ip) || {}).name || '';
+const withName = (ip) => { const n = nameOf(ip); return n ? `${n} (${ip})` : ip; };
+function setDeviceName(ip, name) {
+  if (!isIp(ip)) return { ok: false, error: 'Not an IP address' };
+  name = String(name || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
+  const rest = (config.names.devices || []).filter((d) => d.ip !== ip);
+  if (!name && rest.length === (config.names.devices || []).length) return { ok: true };
+  if (name && rest.length >= 256) return { ok: false, error: 'Too many named devices' };
+  config.names.devices = name ? [...rest, { ip, name }] : rest;
+  saveConfig(); addLog(name ? `Named ${ip} "${name}"` : `Removed the name for ${ip}`); stateChanged();
+  return { ok: true };
+}
 function hideWarning(key) {
   if (typeof key !== 'string' || !/^(osc|artnet):[\d.]{7,15}$/.test(key)) return { ok: false, error: 'Unknown warning' };
   if (!isHidden(key)) { config.hidden.sources = [...(config.hidden.sources || []), key]; saveConfig(); addLog(`Warning hidden: ${key.replace(':', ' from ')}`); }
@@ -1175,11 +1189,11 @@ function currentProblems() {
   if (now - sendErr.artnet.t < 5000) out.push({ name: 'Resolume Art-Net', msg: `Can't reach ${config.artnet.resolumeHost} (${sendErr.artnet.msg}). Check the Resolume Art-Net IP.` });
   for (const [ip, t] of strays.osc) {
     if (now - t >= 10000 || isHidden(`osc:${ip}`)) continue;
-    out.push({ name: 'ProPresenter OSC', hide: `osc:${ip}`, msg: `OSC from ${ip} is being ignored — it isn't on the network set for OSC (${oscNet ? oscNet.label : '?'}). Check Network → Where does each signal live.` });
+    out.push({ name: 'ProPresenter OSC', hide: `osc:${ip}`, msg: `OSC from ${withName(ip)} is being ignored — it isn't on the network set for OSC (${oscNet ? oscNet.label : '?'}). Check Network → Where does each signal live.` });
   }
   for (const [ip, t] of strays.artnet) {
     if (now - t >= 10000 || isHidden(`artnet:${ip}`)) continue;
-    out.push({ name: 'Art-Net', hide: `artnet:${ip}`, msg: `Art-Net from ${ip} is being ignored — ${deskAllow.size && inNet(ip, dmxNet) ? "it isn't in the desk IP list in Settings" : `it isn't on the DMX network (${dmxNet ? dmxNet.label : '?'})`}.` });
+    out.push({ name: 'Art-Net', hide: `artnet:${ip}`, msg: `Art-Net from ${withName(ip)} is being ignored — ${deskAllow.size && inNet(ip, dmxNet) ? "it isn't in the desk IP list in Settings" : `it isn't on the DMX network (${dmxNet ? dmxNet.label : '?'})`}.` });
   }
   for (const [u, m] of anMon) {
     const srcs = [...(m.sources || new Map()).entries()].filter(([, t]) => now - t < 3000).map(([ip]) => ip);
@@ -1199,6 +1213,7 @@ function publicState() {
     heldUniverses: [...gated.keys()],
     problems: currentProblems(),
     hiddenWarnings: [...(config.hidden.sources || [])],
+    deviceNames: Object.fromEntries((config.names.devices || []).map((d) => [d.ip, d.name])),
     dmxControl: { enabled: !!config.artnet.controlEnabled, live: Date.now() - dmxControl.last < 5000, values: dmxControl.values, on: dmxControl.on },
     clients: tcpClients.size,
     stats,
@@ -1413,6 +1428,7 @@ function startWeb() {
       if (p === '/api/network') return json(res, 200, await applyNetwork(body));
       if (p === '/api/system/github') return json(res, 200, await connectGithub(body.url));
       if (p === '/api/system/hostname') return json(res, 200, await setHostname(body.name));
+      if (p === '/api/names') return json(res, 200, setDeviceName(body.ip, body.name));
       if (p === '/api/warnings/hide') return json(res, 200, hideWarning(body.key));
       if (p === '/api/warnings/show') return json(res, 200, unhideWarning(body.key));
       if (p === '/api/config') {
