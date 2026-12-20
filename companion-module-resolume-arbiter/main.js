@@ -1,11 +1,15 @@
 const { InstanceBase, runEntrypoint, InstanceStatus, TCPHelper, combineRgb } = require('@companion-module/base')
 
 const OWNERS = [
-  { id: 'PRO7', label: 'ProPresenter', color: combineRgb(224, 160, 32) },
-  { id: 'LIGHTING', label: 'Lighting', color: combineRgb(58, 141, 255) },
-  { id: 'BOTH', label: 'Both', color: combineRgb(46, 194, 126) },
-  { id: 'NONE', label: 'Nobody', color: combineRgb(224, 69, 69) },
+  { id: 'PRO7', label: 'ProPresenter', short: 'PRO7', color: combineRgb(255, 214, 10) },
+  { id: 'LIGHTING', label: 'Lighting', short: 'LIGHTS', color: combineRgb(90, 200, 250) },
+  { id: 'BOTH', label: 'Both', short: 'BOTH', color: combineRgb(48, 209, 88) },
+  { id: 'NONE', label: 'Nobody', short: 'NOBODY', color: combineRgb(255, 69, 58) },
 ]
+const RED = combineRgb(255, 69, 58)
+const AMBER = combineRgb(255, 159, 10)
+const GREY = combineRgb(58, 58, 60)
+const DARK = combineRgb(28, 28, 30)
 const BLACK = combineRgb(0, 0, 0)
 const WHITE = combineRgb(255, 255, 255)
 
@@ -14,6 +18,7 @@ class ArbiterInstance extends InstanceBase {
     this.config = config
     this.state = { owner: '', locked: false, wait: false, held: 0 }
     this.rx = ''
+    this.online = false
     this.setupDefinitions()
     this.connect()
   }
@@ -24,6 +29,7 @@ class ArbiterInstance extends InstanceBase {
 
   async configUpdated(config) {
     this.config = config
+    this.setupDefinitions()   // presets reference this connection's name
     this.connect()
   }
 
@@ -42,7 +48,9 @@ class ArbiterInstance extends InstanceBase {
     this.socket = new TCPHelper(this.config.host, this.config.port || 7200)
     this.socket.on('status_change', (status, message) => {
       this.updateStatus(status, message)
-      this.setVariableValues({ connected: status === InstanceStatus.Ok ? 'yes' : 'no' })
+      this.online = status === InstanceStatus.Ok
+      this.setVariableValues({ connected: this.online ? 'yes' : 'no' })
+      this.checkFeedbacks('offline')
       if (status !== InstanceStatus.Ok) this.goOffline()
     })
     this.socket.on('error', (err) => this.log('debug', `Socket: ${err.message}`))
@@ -63,7 +71,7 @@ class ArbiterInstance extends InstanceBase {
     if (this.state.owner === '' && !this.state.locked) return
     this.state = { owner: '', locked: false, wait: false, held: 0 }
     this.setVariableValues({ owner: 'OFFLINE', owner_label: 'OFFLINE', locked: '?', wait_for_change: '?', held_universes: '?' })
-    this.checkFeedbacks('owner_is', 'locked', 'held')
+    this.checkFeedbacks('owner_is', 'locked', 'held', 'wait_on')
   }
 
   send(cmd) {
@@ -87,7 +95,7 @@ class ArbiterInstance extends InstanceBase {
       wait_for_change: this.state.wait ? 'on' : 'off',
       held_universes: String(this.state.held),
     })
-    this.checkFeedbacks('owner_is', 'locked', 'held')
+    this.checkFeedbacks('owner_is', 'locked', 'held', 'wait_on')
   }
 
   setupDefinitions() {
@@ -98,6 +106,11 @@ class ArbiterInstance extends InstanceBase {
         name: 'Set owner',
         options: [{ type: 'dropdown', id: 'owner', label: 'Owner', default: 'PRO7', choices: ownerChoices }],
         callback: (e) => this.send(`OWNER ${e.options.owner}`),
+      },
+      owner_and_lock: {
+        name: 'Set owner and lock',
+        options: [{ type: 'dropdown', id: 'owner', label: 'Owner', default: 'PRO7', choices: ownerChoices }],
+        callback: (e) => { this.send(`LOCK 0`); this.send(`OWNER ${e.options.owner}`); this.send(`LOCK 1`) },
       },
       lock: {
         name: 'Lock',
@@ -131,6 +144,20 @@ class ArbiterInstance extends InstanceBase {
         options: [],
         callback: () => this.state.locked,
       },
+      wait_on: {
+        type: 'boolean',
+        name: 'Wait for desk change is on',
+        defaultStyle: { bgcolor: AMBER, color: BLACK },
+        options: [],
+        callback: () => this.state.wait,
+      },
+      offline: {
+        type: 'boolean',
+        name: 'Arbiter offline',
+        defaultStyle: { bgcolor: GREY, color: combineRgb(142, 142, 147) },
+        options: [],
+        callback: () => !this.online,
+      },
       held: {
         type: 'boolean',
         name: 'Universes held (waiting for desk change)',
@@ -149,33 +176,40 @@ class ArbiterInstance extends InstanceBase {
       { variableId: 'connected', name: 'Connected to arbiter' },
     ])
 
+    const v = (id) => `$(${this.label}:${id})`
+    const off = { feedbackId: 'offline', options: {}, style: { bgcolor: GREY, color: combineRgb(142, 142, 147) } }
+    const btn = (category, name, text, down, feedbacks, size = '14') => ({
+      type: 'button', category, name,
+      style: { text, size, color: WHITE, bgcolor: DARK },
+      steps: [{ down, up: [] }],
+      feedbacks: [...feedbacks, off],
+    })
     const presets = {}
     for (const o of OWNERS) {
-      presets[`owner_${o.id}`] = {
-        type: 'button',
-        category: 'Owner',
-        name: o.label,
-        style: { text: o.label, size: '14', color: WHITE, bgcolor: BLACK },
-        steps: [{ down: [{ actionId: 'set_owner', options: { owner: o.id } }], up: [] }],
-        feedbacks: [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } }],
-      }
+      presets[`owner_${o.id}`] = btn('Owner', `${o.label} has control`, o.short,
+        [{ actionId: 'set_owner', options: { owner: o.id } }],
+        [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } }], '18')
     }
-    presets.lock = {
-      type: 'button',
-      category: 'Lock',
-      name: 'Lock toggle',
-      style: { text: 'LOCK\\n$(arbiter:locked)', size: '14', color: WHITE, bgcolor: BLACK },
-      steps: [{ down: [{ actionId: 'lock', options: { mode: 'TOGGLE' } }], up: [] }],
-      feedbacks: [{ feedbackId: 'locked', options: {}, style: { bgcolor: combineRgb(200, 0, 0), color: WHITE } }],
+    for (const o of OWNERS) {
+      presets[`ownerlock_${o.id}`] = btn('Owner + lock', `${o.label} and lock`, `${o.short}\n🔒`,
+        [{ actionId: 'owner_and_lock', options: { owner: o.id } }],
+        [{ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } }])
     }
-    presets.status = {
-      type: 'button',
-      category: 'Status',
-      name: 'Current owner',
-      style: { text: 'VIDEO\\n$(arbiter:owner_label)', size: '14', color: WHITE, bgcolor: BLACK },
-      steps: [{ down: [], up: [] }],
-      feedbacks: OWNERS.map((o) => ({ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } })),
-    }
+    presets.lock_toggle = btn('Lock', 'Lock toggle', `LOCK\n${v('locked')}`,
+      [{ actionId: 'lock', options: { mode: 'TOGGLE' } }], [{ feedbackId: 'locked', options: {}, style: { bgcolor: RED, color: WHITE } }])
+    presets.lock_on = btn('Lock', 'Lock', 'LOCK', [{ actionId: 'lock', options: { mode: '1' } }],
+      [{ feedbackId: 'locked', options: {}, style: { bgcolor: RED, color: WHITE } }])
+    presets.lock_off = btn('Lock', 'Unlock', 'UNLOCK', [{ actionId: 'lock', options: { mode: '0' } }], [])
+    presets.wait_toggle = btn('Wait for desk', 'Wait for desk change toggle', `WAIT\n${v('wait_for_change')}`,
+      [{ actionId: 'wait_for_change', options: { mode: 'TOGGLE' } }],
+      [{ feedbackId: 'wait_on', options: {}, style: { bgcolor: AMBER, color: BLACK } }])
+    presets.held = btn('Wait for desk', 'Universes held', `HELD\n${v('held_universes')}`, [],
+      [{ feedbackId: 'held', options: {}, style: { bgcolor: AMBER, color: BLACK } }])
+    presets.status = btn('Status', 'Who has control', `VIDEO\n${v('owner_label')}`, [],
+      [...OWNERS.map((o) => ({ feedbackId: 'owner_is', options: { owner: o.id }, style: { bgcolor: o.color, color: BLACK } })),
+       { feedbackId: 'locked', options: {}, style: { text: `VIDEO\n${v('owner_label')}\n🔒` } }])
+    presets.connection = btn('Status', 'Arbiter connection', `ARBITER\n${v('connected')}`, [], [])
+    presets.connection.style.bgcolor = combineRgb(20, 80, 40)
     this.setPresetDefinitions(presets)
   }
 }
