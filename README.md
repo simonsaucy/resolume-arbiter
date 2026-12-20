@@ -63,7 +63,7 @@ so the desk's old look doesn't snap onto the wall at handoff. Turn off in the we
 5. Logs: `journalctl -u resolume-arbiter -f`
 
 ## Companion module
-Download `resolume-arbiter-x.y.z.tgz` from this repo's **Releases**, then in Companion (v4+):
+Download [`companion-module-resolume-arbiter/dist/resolume-arbiter-1.0.0.tgz`](companion-module-resolume-arbiter/dist/resolume-arbiter-1.0.0.tgz) (GitHub's Download raw file button), then in Companion (v4+):
 **Modules → Import module package** → pick the file. Add it under **Connections** (search "Resolume Arbiter"),
 set Host to the Pi's IP and Port to 7200.
 
