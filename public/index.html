@@ -170,7 +170,9 @@
   .switch input:checked + span { background:var(--both); }
   .switch input:checked + span::after { transform:translateX(14px); }
   #rcBody { transition:opacity .15s; }
-  #rcBody.off { opacity:.35; pointer-events:none; }
+  #rcBody.off, #uFields.off { opacity:.35; pointer-events:none; }
+  label.chk { display:flex; align-items:center; gap:8px; cursor:pointer; white-space:nowrap; }
+  label.chk input { width:auto; margin:0; padding:0; accent-color:var(--blue); }
   .rc-top { display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap; max-width:560px; }
   .rc-top label.f { width:110px; }
   .rc-top label.f:nth-child(2) { width:190px; }
@@ -437,6 +439,23 @@
 
   <!-- ================= NETWORK ================= -->
   <div class="page" id="page-network" style="display:none">
+    <section class="card">
+      <h2>Pi's address on the normal network</h2>
+      <p class="sub">The untagged network on the Pi's port. DHCP gets an address from your router; Static always uses the one you set.</p>
+      <div class="row" style="gap:18px;margin-top:6px">
+        <label class="chk"><input type="radio" name="uMode" value="dhcp" id="uDhcp"> DHCP (automatic)</label>
+        <label class="chk"><input type="radio" name="uMode" value="static" id="uStatic"> Static</label>
+      </div>
+      <div class="fields" id="uFields" style="margin-top:12px">
+        <label class="f">Pi's IP / prefix<input id="uAddr" placeholder="192.168.110.20/22"></label>
+        <label class="f">Gateway (optional)<input id="uGw" placeholder="192.168.108.1"></label>
+        <label class="f">DNS (optional)<input id="uDns" placeholder="1.1.1.1, 8.8.8.8"></label>
+      </div>
+      <div class="hint" id="uNow"></div>
+      <div class="row" style="margin-top:8px"><button class="btn sm" id="uCopy">Fill in what it has now</button></div>
+      <div class="hint">Changes here take effect when you click <b>Apply network settings</b> at the bottom. If the address changes, open the new address within 90 seconds and click <b>Keep changes</b>, or the Pi goes back to its old address by itself.</div>
+    </section>
+
     <section class="card">
       <h2>VLANs on this port</h2>
       <p class="sub">The Pi's cable carries your normal (untagged) network plus any tagged VLANs you add here.</p>
@@ -1058,7 +1077,31 @@ function drawSummary() {
   $('swSummary').innerHTML = html;
 }
 
+function drawUntagged() {
+  const u = netDraft.untagged || (netDraft.untagged = { mode: 'dhcp', address: '', gateway: '', dns: '' });
+  $('uDhcp').checked = u.mode !== 'static'; $('uStatic').checked = u.mode === 'static';
+  $('uAddr').value = u.address || ''; $('uGw').value = u.gateway || ''; $('uDns').value = u.dns || '';
+  $('uFields').classList.toggle('off', u.mode !== 'static');
+  $('uCopy').style.display = u.mode === 'static' ? '' : 'none';
+}
+function drawUntaggedNow(n) {
+  const c = n.untaggedNow || {};
+  $('uNow').innerHTML = c.address
+    ? `Right now ${esc(netDraft ? netDraft.parent : 'the port')} is <b>${esc(c.address)}</b>${c.gateway ? `, gateway <b>${esc(c.gateway)}</b>` : ', no gateway'}${c.dns ? `, DNS ${esc(c.dns)}` : ''}.`
+    : 'The port has no IPv4 address right now.';
+}
+document.querySelectorAll('input[name=uMode]').forEach((el) => el.onchange = () => { netDraft.untagged.mode = el.value; drawUntagged(); });
+$('uAddr').oninput = () => { netDraft.untagged.address = $('uAddr').value.trim(); };
+$('uGw').oninput = () => { netDraft.untagged.gateway = $('uGw').value.trim(); };
+$('uDns').oninput = () => { netDraft.untagged.dns = $('uDns').value.trim(); };
+$('uCopy').onclick = () => {
+  const c = (state && state.network.untaggedNow) || {};
+  Object.assign(netDraft.untagged, { address: c.address || '', gateway: c.gateway || '', dns: c.dns || '' });
+  drawUntagged();
+};
+
 function drawNetworkForm() {
+  drawUntagged();
   $('nParent').value = netDraft.parent;
   $('vlRows').innerHTML = netDraft.vlans.map((v, i) =>
     `<tr><td><input type="number" min="1" max="4094" value="${v.id ?? ''}" data-i="${i}" data-k="id" placeholder="20"></td>` +
@@ -1085,16 +1128,28 @@ $('vlAdd').onclick = () => { netDraft.vlans.push({ id: null, name: '', address: 
 $('netApply').onclick = async () => {
   $('netErr').textContent = '';
   if (netDraft.vlans.some((v) => !v.id)) { $('netErr').textContent = 'Every VLAN needs an ID (1–4094).'; return; }
-  if (!confirm("Apply these network settings? Art-Net and OSC can drop for a few seconds, so don't do this during a service. You get 90 seconds to keep or undo the change.")) return;
+  const u = netDraft.untagged, before = (state.network.untaggedNow || {}).address || '';
+  if (u.mode === 'static' && !u.address) { $('netErr').textContent = "Type the Pi's static IP, e.g. 192.168.110.20/22."; return; }
+  const newIp = u.mode === 'static' ? u.address.split('/')[0] : '';
+  const moving = u.mode === 'static' ? u.address !== before : (state.network.config.untagged || {}).mode === 'static';
+  const port = location.port ? ':' + location.port : '';
+  let msg = "Apply these network settings? Art-Net and OSC can drop for a few seconds, so don't do this during a service. You get 90 seconds to keep or undo the change.";
+  if (moving && newIp) msg += `\n\nThe Pi's address changes to ${newIp}. This page will lose its connection: open http://${newIp}${port} and click Keep changes within 90 seconds.`;
+  else if (moving) msg += "\n\nThe Pi goes back to DHCP and gets a new address from the router. Find it in your DHCP list (or by the Pi's name) and click Keep changes within 90 seconds.";
+  if (!confirm(msg)) return;
   $('netApply').textContent = 'Applying…';
-  const r = await post('/api/network', netDraft).catch(() => ({ ok: false, error: 'lost connection to the Pi' }));
+  const r = await post('/api/network', netDraft);
+  r.lost = !r.ok && /Couldn't reach/.test(r.error || '');
   $('netApply').textContent = 'Apply network settings';
-  if (!r.ok) $('netErr').textContent = r.error;
+  if (r.lost && moving && newIp) $('netErr').innerHTML = `The address moved. Open <a href="http://${newIp}${port}/" style="color:var(--blue)">http://${newIp}${port}</a> and click <b>Keep changes</b> within 90 seconds.`;
+  else if (r.lost && moving) $('netErr').textContent = 'The Pi moved to DHCP. Find its new address and click Keep changes within 90 seconds, or it switches back.';
+  else if (!r.ok) $('netErr').textContent = r.error;
 };
 $('netKeep').onclick = () => post('/api/network/confirm');
 $('netRevert').onclick = async () => { await post('/api/network/revert'); setTimeout(loadNetworkForm, 500); };
 
 function renderNetworkStatus(n) {
+  drawUntaggedNow(n);
   $('netPending').style.display = n.pending ? '' : 'none';
   if (n.pending) $('netCountdown').textContent = n.pending.secondsLeft;
   const b = n.bindings;

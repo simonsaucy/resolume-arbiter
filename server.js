@@ -70,6 +70,8 @@ const DEFAULTS = {
     parent: 'eth0',                    // physical port carrying the tagged VLANs
     untaggedRoles: ['control', 'osc'], // what the native/untagged network is used for
     vlans: [],                         // [{ id: 20, name: 'Lighting', address: '2.0.0.50/8', roles: ['dmx'] }]
+    // The Pi's own address on the untagged network. 'dhcp' leaves the Pi's normal connection alone.
+    untagged: { mode: 'dhcp', address: '', gateway: '', dns: '' }, // static: address '192.168.110.20/22'
   },
   monitor: {
     watch: false,              // also capture Art-Net passing this port (needs switch port mirroring)
@@ -830,10 +832,56 @@ function validateNetwork(n) {
     if (n_ > 1) return `Only one VLAN can have the ${r} role`;
   }
   if (!Array.isArray(n.untaggedRoles) || n.untaggedRoles.some((r) => !ROLES.includes(r))) return 'unknown untagged role';
+  const u = n.untagged;
+  if (u !== undefined) {
+    if (!u || typeof u !== 'object' || !['dhcp', 'static'].includes(u.mode)) return 'untagged address mode must be DHCP or static';
+    if (u.mode === 'static') {
+      const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(u.address || '');
+      if (!m || m.slice(1, 5).some((o) => +o > 255) || +m[5] < 1 || +m[5] > 30) return "Pi's address must look like 192.168.110.20/22";
+      const ip = m.slice(1, 5).join('.'), bits = +m[5];
+      const mask = bits ? (0xffffffff << (32 - bits)) >>> 0 : 0;
+      const host = ipToInt(ip) & ~mask >>> 0;
+      if (host === 0 || host === (~mask >>> 0)) return `${u.address} is the network or broadcast address — pick a host address`;
+      if (u.gateway) {
+        if (!isIp(u.gateway)) return 'gateway must be an IP like 192.168.108.1';
+        if ((ipToInt(u.gateway) & mask) !== (ipToInt(ip) & mask)) return `gateway ${u.gateway} isn't inside ${u.address}`;
+        if (u.gateway === ip) return "gateway can't be the Pi's own address";
+      }
+      const dns = String(u.dns || '').split(/[\s,]+/).filter(Boolean);
+      if (dns.length > 3 || dns.some((d) => !isIp(d))) return 'DNS must be up to 3 IPs separated by commas';
+      for (const v of n.vlans) if (String(v.address).split('/')[0] === ip) return `${ip} is already used by VLAN ${v.id}`;
+    }
+  }
   return null;
 }
 
+// Static address on the untagged network: our own connection "arb-wired" on the parent port, preferred
+// over the Pi's stock wired connection. DHCP = delete it and hand the port back to the stock connection.
+async function applyUntaggedToHost(n) {
+  const u = n.untagged || { mode: 'dhcp' };
+  const names = (await nmcli(['-t', '-f', 'NAME', 'connection', 'show'])).split('\n');
+  const have = names.includes('arb-wired');
+  if (u.mode !== 'static') {
+    if (have) {
+      await nmcli(['connection', 'delete', 'arb-wired']);
+      await nmcli(['device', 'connect', n.parent]).catch((e) => addLog(`Couldn't hand ${n.parent} back to DHCP: ${e.message}`));
+    }
+    return;
+  }
+  // Already set to exactly this (e.g. only the VLANs changed): leave it alone so the port doesn't blip
+  const cur = config.network;
+  if (have && cur.parent === n.parent && JSON.stringify(cur.untagged) === JSON.stringify(u)) return;
+  const dns = String(u.dns || '').split(/[\s,]+/).filter(Boolean).join(',');
+  const props = ['connection.interface-name', n.parent, 'connection.autoconnect', 'yes', 'connection.autoconnect-priority', '100',
+                 'ipv4.method', 'manual', 'ipv4.addresses', u.address, 'ipv4.ignore-auto-dns', 'yes', 'ipv6.method', 'disabled'];
+  if (have) await nmcli(['connection', 'modify', 'arb-wired', ...props, 'ipv4.gateway', u.gateway || '', 'ipv4.dns', dns]);
+  else await nmcli(['connection', 'add', 'type', 'ethernet', 'con-name', 'arb-wired', ...props,
+                    ...(u.gateway ? ['ipv4.gateway', u.gateway] : []), ...(dns ? ['ipv4.dns', dns] : [])]);
+  await nmcli(['connection', 'up', 'arb-wired']);
+}
+
 async function applyNetworkToHost(n) {
+  await applyUntaggedToHost(n);
   const existing = (await nmcli(['-t', '-f', 'NAME', 'connection', 'show'])).split('\n').filter((x) => x.startsWith('arb-vlan'));
   const wanted = new Set(n.vlans.map((v) => `arb-vlan${v.id}`));
   for (const name of existing) if (!wanted.has(name)) await nmcli(['connection', 'delete', name]);
@@ -907,6 +955,26 @@ function confirmNetwork() {
   return { ok: true };
 }
 
+// What the parent port has right now (address from the OS, default gateway from the kernel route table)
+function untaggedNow() {
+  const parent = config.network.parent || 'eth0';
+  const i = ipv4Interfaces().find((x) => x.name === parent);
+  let gateway = '';
+  try {
+    for (const line of fs.readFileSync('/proc/net/route', 'utf8').split('\n').slice(1)) {
+      const f = line.trim().split(/\s+/);
+      if (f[0] === parent && f[1] === '00000000' && f[2]) {
+        const g = parseInt(f[2], 16);
+        gateway = [g & 255, (g >> 8) & 255, (g >> 16) & 255, (g >>> 24) & 255].join('.');
+        break;
+      }
+    }
+  } catch {}
+  let dns = '';
+  try { dns = (fs.readFileSync('/etc/resolv.conf', 'utf8').match(/^nameserver\s+(\d+\.\d+\.\d+\.\d+)/gm) || []).map((l) => l.split(/\s+/)[1]).join(', '); } catch {}
+  return { address: i ? i.cidr : '', gateway, dns };
+}
+
 function networkStatus() {
   const ifs = ipv4Interfaces();
   return {
@@ -915,6 +983,7 @@ function networkStatus() {
     pending: net_.pending ? { secondsLeft: Math.max(0, Math.round((net_.pending.deadline - Date.now()) / 1000)) } : null,
     config: config.network,
     interfaces: ifs,
+    untaggedNow: untaggedNow(),
     vlanUp: Object.fromEntries((config.network.vlans || []).map((v) => [v.id, ifs.some((i) => i.address === String(v.address).split('/')[0])])),
     bindings: bindings(),
   };
