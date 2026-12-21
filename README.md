@@ -16,6 +16,20 @@ Only the source that owns control gets through. No npm dependencies (Node 18+).
 | **Setup**: NVMe, GitHub updates, power | **On a phone** |
 | ![Setup](docs/screenshots/setup.png) | <img src="docs/screenshots/phone.png" alt="Control page on a phone" width="260"> |
 
+## Downloads
+Each [release](../../releases) has one full package and every part on its own:
+
+| File | What it is |
+|---|---|
+| `resolume-arbiter-<ver>-full.zip` | Everything below in one folder |
+| `resolume-arbiter-<ver>-pi-app.tar.gz` | The Pi app (goes in `/opt/resolume-arbiter`) |
+| `resolume-arbiter-companion-<ver>.tgz` | Companion module, import with **Import module package** |
+| `resolume-arbiter-<ver>-qsys.lua` | Q-SYS script |
+| `resolume-arbiter-<ver>-sd-card-setup.zip` | Mac SD card setup (Prepare card + first boot) |
+| `SHA256SUMS.txt` | Checksums |
+
+Publishing a release on GitHub builds and attaches these automatically (`.github/workflows/release.yml`). To build them yourself: `scripts/make-release.sh 1.0.0`.
+
 ## Signal flow
 - Pro7 OSC output  -> Pi :7001  -> Resolume :7000 (when owner = PRO7 or BOTH)
 - Desk Art-Net     -> Pi :6454  -> Resolume :6454 (when owner = LIGHTING or BOTH)
